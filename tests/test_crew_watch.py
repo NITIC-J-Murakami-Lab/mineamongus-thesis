@@ -149,10 +149,21 @@ def test_gap_longer_than_limit_restarts_the_count():
 
 
 def test_short_gaps_are_bridged():
-    frames = [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 + 5, 65, 0))] if t % 100 == 0 else [])
+    frames = [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 - 5, 65, 0))] if t % 100 == 0 else [])
               for t in range(0, 420, 20)]
     found = walk("Martin", frames)
-    assert [f["who"] for f in found] == ["Olivia"] and found[0]["behind"] is False
+    assert [f["who"] for f in found] == ["Olivia"] and found[0]["behind"] is True
+
+
+def test_someone_ahead_is_not_following_me():
+    frames = [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 + 5, 65, 0))]) for t in range(0, 420, 20)]
+    assert walk("Martin", frames) == []                 # 前を歩く人について行っているのは自分
+
+
+def test_walking_side_by_side_is_not_following():
+    # game8：Jason（クルー）が 1 ブロック横を一緒に歩いていたのを「ついてきている」とした
+    frames = [gs(t, (t / 10, 65, 0), [("Jason", (t / 10 - 0.5, 65, 1))]) for t in range(0, 420, 20)]
+    assert walk("Michael", frames) == []
 
 
 def test_meeting_and_far_players_reset():

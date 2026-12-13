@@ -13,7 +13,8 @@
      - 計画の LLM に見せる状況の要約の末尾に [WATCH] の行を足す（ついてきている間）
      - 本人の history.md に 1 行残す（1 回の尾行につき 1 行。会議で「つけられていた」と言える）
      - [Watch] をログに出す
-   自分の歩く向きに対して後ろに見えた割合も数え、半分以上なら「後ろから」と書く。
+   数えるのは、自分の歩く向きに対して後ろに見えた回が半分以上で、min_dist（3 ブロック）以上離れている人だけ
+   （game8 で、1 ブロック横を一緒に歩くクルーを「ついてきている」とし、会議でその人を疑ってしまった）。
 
 どちらもクルーだけ（インポスターには付けない）。観測は human_view の後（見えている人だけ）を使う。
 """
@@ -33,6 +34,8 @@ class WatchConfig:
     glance_every_ticks: int = 60      # 見回しの間（90° ずつ）
     follow: bool = True
     follow_range: float = 12.0        # この距離以内に見えていれば「近くにいる」
+    min_dist: float = 3.0             # これより近い人は「一緒に歩いている」として数えない（game8：1 ブロック横のクルー）
+    need_behind: bool = True          # 自分の歩く向きに対して後ろに見えた回が半分以上のときだけ（前を歩く人を追うのは自分）
     gap_ticks: int = 200              # 見えない時間がこれを超えたら数え直す（視野が前だけなので長め）
     follow_ticks: int = 300           # これだけ近くにい続けたら
     follow_moved: float = 20.0        # かつ、その間に自分がこれだけ歩いていたら「ついてきている」
@@ -174,7 +177,7 @@ def on_update(name: str, game_state: Any) -> List[Dict[str, Any]]:
             continue
         d = getattr(p, "distance", None)
         d = _hdist(me, pos) if d is None else float(d)
-        if d > _cfg.follow_range:
+        if d > _cfg.follow_range or d < _cfg.min_dist:
             continue
         s = t.streaks.get(n)
         if s is None:
@@ -194,7 +197,7 @@ def on_update(name: str, game_state: Any) -> List[Dict[str, Any]]:
 
 def is_following(t: _Track, s: _Streak) -> bool:
     return (s.last_seen - s.start >= _cfg.follow_ticks and t.moved - s.moved_at_start >= _cfg.follow_moved
-            and s.sightings >= _cfg.min_sightings)
+            and s.sightings >= _cfg.min_sightings and (not _cfg.need_behind or s.behind * 2 >= s.sightings))
 
 
 def describe(name: str, other: str, t: _Track, s: _Streak) -> Dict[str, Any]:

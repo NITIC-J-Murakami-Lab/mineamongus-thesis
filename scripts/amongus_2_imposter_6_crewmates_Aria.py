@@ -85,6 +85,10 @@ def parse_arguments():
     parser.add_argument("--preset", type=str, default="steve",
                         choices=list(PRESETS.keys()),
                         help="Aria preset (default: steve)")
+    parser.add_argument("--condition", choices=["official", "fixed", "parity", "full"], default="parity",
+                        help="実験の条件。official：公式のまま／fixed：①不具合の修正だけ／parity：①＋②人間と同じ条件（既定）／"
+                             "full：①＋②＋③戦略の追加。はっきり付けたオプションは条件より優先する。"
+                             "mineland/aria/conditions.py を参照（Aria のエージェントの設定を選ぶ --preset とは別）")
     parser.add_argument("--model", type=str, default="gpt-4.1-mini",
                         help="LLM model name (used for crewmates, or all if --imposter-model not set)")
     parser.add_argument("--imposter-model", type=str, default=None,
@@ -270,6 +274,10 @@ def parse_arguments():
 
 
 args = parse_arguments()
+# ── 実験の条件（--condition）：①②③の変更の組をまとめて決める（mineland/aria/conditions.py） ──
+from mineland.aria import conditions as _conditions  # noqa: E402
+_condition_rows = _conditions.apply(args, args.condition, sys.argv[1:])
+print(_conditions.render(args.condition, _condition_rows))
 if args.realtime:
     args.async_steps = True  # --realtime は --async-steps の進め方を、待たずに回すもの
 if args.human_view:
@@ -653,6 +661,7 @@ from mineland.aria.recorder import RecordingEnv, RunHistory
 from mineland.aria.recorder.recorder import RecorderConfig
 
 history_dir = os.path.abspath(os.path.join(log_base_dir, "history"))
+_conditions.save(os.path.join(history_dir, "system", "condition.json"), args.condition, _condition_rows, sys.argv[1:])
 mland = RecordingEnv(
     mland,
     RunHistory(history_dir, roles={c["name"]: c["role"] for c in CHARACTERS}),

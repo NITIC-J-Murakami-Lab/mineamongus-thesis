@@ -438,6 +438,14 @@ game4・game5 でも 6 回中 5 回「近くに死体がない」で失敗した
   - 本人の history.md に「尾行」の行を 1 回の尾行につき 1 行（会議で言える）。ログには `[Watch]`
 - クルーだけ。見えている人は human_view の後（人間と同じ見え方）
 
+### conditions：実験の条件（`--condition official / fixed / parity / full`、既定 parity）
+
+公式からの変更を ①不具合の修正・②条件をそろえる・③戦略の追加 に分け、組を名前 1 つで選ぶ。
+official は公式のまま、fixed は ①、parity は ①＋②（本筋）、full は ①＋②＋③。④ 進め方・設定（会議・realtime・タスクの数・CT など）は
+条件に含めない。コマンドではっきり付けたオプションは条件より優先し、起動時の `[Condition]` の一覧に出す。
+一覧は `history/system/condition.json` にも残る。どの変更がどこに入るかは `mineland/aria/conditions.py` の表のとおり。
+③ の「つけられていることへの気づき」は、3 ブロック未満の人と、前を歩く人を数えないようにした（game8 の誤り）。
+
 ### mission_progress：インポスターに見せるタスクの進み具合（既定で直す。`--official-progress` で正確な数）
 
 公式はクルー全体のタスクを「最初のクルーの数 × 3」と決め打ちして、残りの数を引いて「終わった数」にする。
