@@ -305,6 +305,9 @@ class BrainBridge:
         self.prefetched: dict[str, dict] = {}  # 挙手制：会議サーバーが選んだ話し手 → その発言（BrainMeetingModule が使う）
         self.ejected: dict[str, str] = {}   # 追放された人 → 役職
         self.fallbacks = 0
+        # 自由発言の発言を流すときに呼ぶ（meeting_log がつなぐ）。自由発言は会議モジュールを通らないので、
+        # これがないと試合側の会議の記録（system/meetings.md）に発言が残らなかった（game6・game8）
+        self.on_speech: Optional[Callable[[str, str], None]] = None
 
     def state_for(self, name: str, state_builder: Any, model: Optional[dict] = None,
                   alive: Optional[list[str]] = None) -> dict:
@@ -372,6 +375,11 @@ class BrainBridge:
         """自由発言：会議サーバーが作った発言を、その人のボットにチャットさせる JS。本人の記録にも残す
         （BrainMeetingModule が発言したときと同じ）"""
         text = clean_chat(text)
+        if self.on_speech is not None:
+            try:
+                self.on_speech(agent.bot_name, text)
+            except Exception as e:  # noqa: BLE001  記録の失敗で会議を止めない
+                _log(f"自由発言の記録に失敗した（{type(e).__name__}: {e}）")
         sb = getattr(agent, "state_builder", None)
         if sb is not None and hasattr(sb, "chat_log"):
             sb.chat_log.append(f"{agent.bot_name}: {text}")

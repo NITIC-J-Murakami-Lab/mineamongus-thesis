@@ -815,7 +815,7 @@ if args.meeting == "brain" and brain_bridge is None and not args.wander:
 if not args.wander:
     from mineland.aria import meeting_log
     meeting_log.install(agents[:active_agents], history_dir, lambda: mland._last_tick,
-                        lambda: meeting_log.meeting_no_from(mland))
+                        lambda: meeting_log.meeting_no_from(mland), bridge=brain_bridge)
 
 if args.floor in ("bid", "free") and brain_bridge is None:
     print(f"[Floor] {'挙手制' if args.floor == 'bid' else '自由発言'}は --meeting brain で会議サーバーにつながったときだけ使える。"

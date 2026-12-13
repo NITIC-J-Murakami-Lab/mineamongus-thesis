@@ -88,9 +88,13 @@ class _Wrap:
         return getattr(self._inner, name)
 
 
-def install(agents: list, root: Path, tick_fn: Callable[[], Any], meeting_fn: Callable[[], Any]) -> MeetingLog:
-    """会議サーバーの差し替え（install_brain）の後に呼ぶ"""
+def install(agents: list, root: Path, tick_fn: Callable[[], Any], meeting_fn: Callable[[], Any],
+            bridge: Any = None) -> MeetingLog:
+    """会議サーバーの差し替え（install_brain）の後に呼ぶ。bridge（BrainBridge）を渡すと、会議モジュールを通らない
+    自由発言（--floor free）の発言も残す（source は brain-free）"""
     log = MeetingLog(root, tick_fn, meeting_fn)
+    if bridge is not None and hasattr(bridge, "on_speech"):
+        bridge.on_speech = lambda who, text: log.add("speak", who, text, "brain-free")
     for a in agents:
         who = getattr(a, "bot_name", "?")
         if getattr(a, "meeting_module", None) is not None and not isinstance(a.meeting_module, _Wrap):

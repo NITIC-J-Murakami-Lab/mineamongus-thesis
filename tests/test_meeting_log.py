@@ -42,3 +42,30 @@ def test_speech_and_vote_are_written(tmp_path, capsys):
 def test_meeting_no_from_recorders():
     env = NS(recorders={"A": NS(_meeting_no=1), "B": NS(_meeting_no=2)})
     assert ml.meeting_no_from(env) == 2 and ml.meeting_no_from(NS()) is None
+
+
+def test_free_floor_speech_is_written(tmp_path):
+    # 自由発言（--floor free）は会議モジュールを通らず BrainBridge.free_speech_code で流れる（game6・game8 で残っていなかった）
+    from mineland.aria.brain_meeting import BrainBridge
+
+    class Adapter:
+        @staticmethod
+        def build_chat_js(text):
+            return f"bot.chat('{text}')"
+
+    bridge = BrainBridge(client=NS(), adapter=Adapter, players=["Michael"])
+    log = ml.install([], tmp_path, lambda: 2598, lambda: 1, bridge=bridge)
+    agent = NS(bot_name="Michael", state_builder=None, memory=None)
+    code = bridge.free_speech_code(agent, "Jason に\n20 秒ついてこられた")
+    assert code == "bot.chat('Jason に 20 秒ついてこられた')"
+    assert [(r["kind"], r["who"], r["text"], r["source"]) for r in log.rows] == [
+        ("speak", "Michael", "Jason に 20 秒ついてこられた", "brain-free")]
+    assert "| 1 | 2598 | 発言 | Michael | Jason に 20 秒ついてこられた | brain-free |" in \
+        (tmp_path / "system" / "meetings.md").read_text(encoding="utf-8")
+
+
+def test_free_floor_speech_survives_a_broken_log(tmp_path):
+    from mineland.aria.brain_meeting import BrainBridge
+    bridge = BrainBridge(client=NS(), adapter=NS(build_chat_js=lambda t: "js"), players=[])
+    bridge.on_speech = lambda who, text: 1 / 0                 # 記録が壊れても発言は流す
+    assert bridge.free_speech_code(NS(bot_name="A", state_builder=None, memory=None), "hi") == "js"
