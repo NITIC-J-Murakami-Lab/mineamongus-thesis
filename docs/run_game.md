@@ -1,0 +1,108 @@
+# 試合を回す手順
+
+PowerShell で実行する。2 回目以降は ③〜⑥ だけでよい（コードが変わったときは ①② も）。
+
+## ① 手元のリポジトリを最新にする
+
+リポジトリのフォルダで実行する。
+
+```powershell
+git pull origin claude/gracious-edison-xauiq1
+```
+
+`git log --oneline -1` で最新のコミットになっているか確かめられる。
+
+## ② Docker にコピーする
+
+これまで変えたファイルを全部入れる。同じものを入れ直しても問題ない。
+
+```powershell
+foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+```
+
+入ったかを確かめる（`3` と出れば OK）。
+
+```powershell
+docker exec mineamongus2 bash -c 'grep -c -e js_watch.install -e crew_watch.install -e mission_progress.install /root/MineLand/scripts/amongus_2_imposter_6_crewmates_Aria.py'
+```
+
+新しいファイルを足したときは、この一覧にも足す。
+
+## ③ 会議サーバーを立てる（ターミナル 1）
+
+コンテナに入る。
+
+```powershell
+docker exec -it mineamongus2 bash
+```
+
+中で deepagents の環境に切り替える。
+
+```bash
+conda activate deepagents
+```
+
+会議サーバーを起動する。API キーはサーバーが `.env` から自分で読むので、ここで渡さない。
+
+```bash
+cd /root/MineLand/brain && python meeting_server.py --port 8765 --env-file ../scripts/.env
+```
+
+## ④ 試合を回す（ターミナル 2）
+
+もう一つ PowerShell を開いて、コンテナに入る。
+
+```powershell
+docker exec -it mineamongus2 bash
+```
+
+中で試合を始める（いつもの環境のままでよい）。
+
+```bash
+cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-parallel --verbose --model gpt-6-luna \
+  --state-mode privileged --module-policy vlm --vlm-kill-fallback -1 \
+  --memory-mode semantic --memory-belief-update llm --reflection-mode meeting \
+  --planning-mode reactive --planning-policy llm --prompt-style minimal \
+  --skill-memory --skill-memory-sources self,observed \
+  --imposter-memory-mode semantic --imposter-memory-belief-update llm --imposter-reflection-mode meeting \
+  --imposter-planning-mode reactive --imposter-planning-policy llm --imposter-prompt-style minimal \
+  --imposter-skill-memory --imposter-skill-memory-sources self,observed \
+  --meeting brain --floor free --realtime --human-view \
+  --crew-tasks 5 --mission-ticks 600 --kill-cooldown 600 --max-ticks 24000
+```
+
+起動時に `[Watch]`・`[Progress]`・`[JSTimeout]` の 3 行が出ていれば、最新の版で動いている。
+
+- `--kill-cooldown 600` は通報を早く確かめるためのテスト用の短さ。インポスターが強くなりすぎるので、普段の試合は `1200`〜`3600`（公式は 3600）にする。
+- `--mission-ticks 600` もテスト用（公式は 1800 = 90 秒）。
+
+## ⑤ 試合が終わったらログを取る（PowerShell、コンテナの外）
+
+ログを受け取りたいフォルダで、3 行を順に実行する。試合が終わってから、次の試合を始める前に取る（一番新しい試合のフォルダを取るため）。
+
+前回の分を消す（初回なら何も起きない）。
+
+```powershell
+Remove-Item -Recurse -Force .\last_game, .\last_game.zip -ErrorAction SilentlyContinue
+```
+
+一番新しい試合のログフォルダを `last_game` にコピーする。
+
+```powershell
+$d = (docker exec mineamongus2 bash -c 'ls -td /root/MineLand/logs/*/*/*/ | head -1').Trim(); docker cp "mineamongus2:$($d)." .\last_game
+```
+
+zip にまとめる。
+
+```powershell
+Compress-Archive -Path .\last_game\* -DestinationPath .\last_game.zip -Force
+```
+
+## ⑥ zip を送る
+
+`main.log` と `history` フォルダが入っていればよい。解凍したときに「パスに `\` が入っている」という警告が出ることがあるが、害はない。
+
+## メモ：PowerShell からコンテナにコマンドを送るとき
+
+- `docker exec mineamongus2 bash -c '...'` の `...` の中には二重引用符（`"`）を入れない。
+- `docker cp` は `foreach ($f in @(...)) { docker cp $f "mineamongus2:/root/MineLand/$f" }` の形で書く。
