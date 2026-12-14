@@ -194,7 +194,7 @@ def parse_arguments():
                         help="クルーが立ち止まっている間（タスク中など）に時々振り返る見回しをやめる（公式は一方を向いたまま）。"
                              "mineland/aria/crew_watch.py を参照")
     parser.add_argument("--no-follow-watch", action="store_true", default=False,
-                        help="クルーが「同じ人がついてきている」と気づく仕組みをやめる（公式にはない）。"
+                        help="クルーに一緒にいた人の記録（同行）を見せるのをやめる（公式にはない。--condition full のときだけ入る）。"
                              "mineland/aria/crew_watch.py を参照")
     parser.add_argument("--official-progress", action="store_true", default=False,
                         help="インポスターに見せるクルー全体のタスクの進み具合を、公式どおり正確な数（5/30 など）にする。"
@@ -739,8 +739,9 @@ if not args.wander and not (args.no_glance and args.no_follow_watch):
                                    store=getattr(mland, "history", None))
     print(f"[Watch] {', '.join(_watchers) or '誰も'}："
           + "・".join(([] if args.no_glance else ["立ち止まって 2 秒たったら 3 秒ごとに 90° 振り返る"])
-                      + ([] if args.no_follow_watch else ["同じ人が 12 ブロック以内に 15 秒以上いて、その間に 20 ブロック"
-                                                          "歩いていたら「ついてきている」と LLM に見せ、history.md に残す"])))
+                      + ([] if args.no_follow_watch else ["同じ人と 12 ブロック以内で 15 秒以上一緒にいて、その間に 20 ブロック"
+                                                          "歩いていたら、その事実（時間・距離・相手の位置）を LLM に見せ、"
+                                                          "history.md に「同行」として残す（どう受け取るかは LLM が決める）"])))
 
 # ── インポスターに見せるタスクの進み具合（mineland/aria/mission_progress.py） ──
 if not args.wander:

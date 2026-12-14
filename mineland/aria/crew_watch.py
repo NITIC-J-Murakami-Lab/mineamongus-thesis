@@ -1,4 +1,4 @@
-"""クルーの警戒：立ち止まっている間の見回しと、つけられていることへの気づき（既定で入る）。
+"""クルーの警戒：立ち止まっている間の見回し（②）と、一緒にいた人の記録（③ 同行）。
 
 1. 見回し（--no-glance で外す）
    公式のクルーはタスクの間（ボタンを押してから mission-ticks の間）、一方を向いたまま固まっている。
@@ -7,14 +7,15 @@
    GLANCE_EVERY_TICKS ごとに 90° 向きを変える（足は動かさないので、タスクは途切れない。
    歩いている・pathfinder が動いている・他の JS（見張り・通報）が向きを変えた直後は何もしない）。
 
-2. つけられていることへの気づき（--no-follow-watch で外す）
-   同じプレイヤーが近く（follow_range 以内）に見え続け、その間に自分が follow_moved ブロック以上歩いているなら、
-   「ついてきている」とみなす（見えない時間が gap_ticks を超えたら数え直す。立ち止まっている間に近くにいるだけでは数えない）。
-     - 計画の LLM に見せる状況の要約の末尾に [WATCH] の行を足す（ついてきている間）
-     - 本人の history.md に 1 行残す（1 回の尾行につき 1 行。会議で「つけられていた」と言える）
+2. 一緒にいた人の記録（同行。--no-follow-watch で外す。--condition full のときだけ）
+   「ついてきている」かは仕組みでは決めず、事実を見せて LLM に任せる（game8 で、仕組みが 1 ブロック横を一緒に歩く
+   クルーを「ついてきている」と決め、会議でその人を疑わせてしまった）。
+   同じ人が follow_range 以内に見え続けた時間・その間に自分が歩いた距離・相手がおもに自分の後ろ / 横 / 前のどこにいたか・
+   距離の幅を数える（見えない時間が gap_ticks を超えたら、その同行は終わり）。together_ticks 以上一緒にいて、その間に
+   together_moved ブロック以上歩いたものだけを、目に留まるほど長いとして扱う（同じ部屋に居合わせただけの人は出さない）。
+     - 計画の LLM に見せる状況の末尾に [COMPANIONS] の行と、どう受け取るかは自分で決めるようにという 1 行を足す
+     - 同行が終わったとき（見失った・会議が始まった）に、本人の history.md に「同行」の行を 1 行残す（会議サーバーも読む）
      - [Watch] をログに出す
-   数えるのは、自分の歩く向きに対して後ろに見えた回が半分以上で、min_dist（3 ブロック）以上離れている人だけ
-   （game8 で、1 ブロック横を一緒に歩くクルーを「ついてきている」とし、会議でその人を疑ってしまった）。
 
 どちらもクルーだけ（インポスターには付けない）。観測は human_view の後（見えている人だけ）を使う。
 """
@@ -32,15 +33,13 @@ class WatchConfig:
     glance: bool = True
     glance_still_ticks: int = 40      # これだけ動かなければ見回し始める
     glance_every_ticks: int = 60      # 見回しの間（90° ずつ）
-    follow: bool = True
+    follow: bool = True               # 一緒にいた人の記録（同行）
     follow_range: float = 12.0        # この距離以内に見えていれば「近くにいる」
-    min_dist: float = 3.0             # これより近い人は「一緒に歩いている」として数えない（game8：1 ブロック横のクルー）
-    need_behind: bool = True          # 自分の歩く向きに対して後ろに見えた回が半分以上のときだけ（前を歩く人を追うのは自分）
-    gap_ticks: int = 200              # 見えない時間がこれを超えたら数え直す（視野が前だけなので長め）
-    follow_ticks: int = 300           # これだけ近くにい続けたら
-    follow_moved: float = 20.0        # かつ、その間に自分がこれだけ歩いていたら「ついてきている」
+    gap_ticks: int = 200              # 見えない時間がこれを超えたら、その同行は終わり（視野が前だけなので長め）
+    together_ticks: int = 300         # これだけ一緒にいて
+    together_moved: float = 20.0      # その間に自分がこれだけ歩いていたら、目に留まるほど長いとして見せる・残す
     min_sightings: int = 3
-    show_ticks: int = 400             # 最後に見てからこの間は [WATCH] を見せる
+    show_ticks: int = 400             # 最後に見てからこの間は [COMPANIONS] を見せる
 
 
 _cfg = WatchConfig()
@@ -107,17 +106,24 @@ def _wrap_run(agent: Any) -> bool:
     return True
 
 
-# ── 2. つけられていることへの気づき ─────────────────────────────────────
+# ── 2. 一緒にいた人の記録（同行） ───────────────────────────────────────
+#
+# 「ついてきている」かは仕組みでは決めない。誰がどれだけ近くにいたか・その間に自分がどれだけ歩いたか・相手がおもに
+# 自分の後ろ / 横 / 前のどこにいたかを数えて見せ、どう受け取るかは LLM に任せる。
 
 @dataclass
 class _Streak:
     start: int
     last_seen: int
     moved_at_start: float
+    moved_last: float = 0.0                            # 最後に見たときの、試合の始めからの歩いた距離
     sightings: int = 1
     behind: int = 0
-    dist: float = 0.0
-    reported: bool = False
+    beside: int = 0
+    ahead: int = 0
+    dmin: float = 1e9
+    dmax: float = 0.0
+    logged: bool = False
 
 
 @dataclass
@@ -127,9 +133,13 @@ class _Track:
     heading: Optional[Tuple[float, float]] = None      # 最近の歩く向き（単位ベクトル）
     streaks: Dict[str, _Streak] = field(default_factory=dict)
     tick: int = 0
+    place: Optional[str] = None
 
 
 _tracks: Dict[str, _Track] = {}
+
+HINT = ("Someone staying near you for a long time may simply be going the same way, or may be following you. "
+        "Decide for yourself whether it matters.")
 
 
 def _hdist(a, b) -> float:
@@ -146,18 +156,50 @@ def reset() -> None:
         _tracks.clear()
 
 
+def notable(t: _Track, s: _Streak) -> bool:
+    """目に留まるほど長く一緒にいたか（判定ではなく、見せるかの足切り。同じ部屋に居合わせただけの人は出さない）"""
+    return (s.last_seen - s.start >= _cfg.together_ticks and s.moved_last - s.moved_at_start >= _cfg.together_moved
+            and s.sightings >= _cfg.min_sightings)
+
+
+def side_of(s: _Streak) -> Optional[str]:
+    """相手がおもにどこにいたか（半分以上を占める向き。なければ None）"""
+    n = s.behind + s.beside + s.ahead
+    if n == 0:
+        return None
+    for k in ("behind", "beside", "ahead"):
+        if getattr(s, k) * 2 > n:
+            return k
+    return None
+
+
+def describe(other: str, t: _Track, s: _Streak) -> Dict[str, Any]:
+    return {"who": other, "since": s.start, "last_seen": s.last_seen, "ticks": s.last_seen - s.start,
+            "moved": round(s.moved_last - s.moved_at_start, 1), "side": side_of(s),
+            "dmin": round(s.dmin, 1), "dmax": round(s.dmax, 1),
+            "counts": {"behind": s.behind, "beside": s.beside, "ahead": s.ahead, "sightings": s.sightings}}
+
+
+def _end(t: _Track, n: str, out: List[Dict[str, Any]]) -> None:
+    s = t.streaks.pop(n)
+    if notable(t, s):
+        out.append(describe(n, t, s))
+
+
 def on_update(name: str, game_state: Any) -> List[Dict[str, Any]]:
-    """state_builder.update の後に呼ぶ。新しく「ついてきている」と決まった人を返す"""
+    """state_builder.update の後に呼ぶ。終わった同行（目に留まるほど長かったもの）を返す（history.md に 1 行ずつ残す）"""
     t = track(name)
     tick = int(getattr(game_state, "tick", 0) or 0)
     t.tick = tick
+    ended: List[Dict[str, Any]] = []
     if (getattr(game_state, "phase", 0) or 0) != 0 or getattr(game_state, "is_ghost", False):
-        t.streaks.clear()                                # 会議で全員の位置が変わる・ゴーストは気にしない
+        for n in list(t.streaks):                        # 会議で全員の位置が変わる・ゴーストは気にしない
+            _end(t, n, ended)
         t.pos = None
-        return []
+        return ended
     me = getattr(game_state, "own_position", None)
     if me is None:
-        return []
+        return ended
     if t.pos is not None:
         step = _hdist(me, t.pos)
         if step < 8:                                     # テレポート（会議の後）は数えない
@@ -166,10 +208,10 @@ def on_update(name: str, game_state: Any) -> List[Dict[str, Any]]:
                 dx, dz = me[0] - t.pos[0], me[2] - t.pos[2]
                 t.heading = (dx / step, dz / step)
     t.pos = tuple(float(v) for v in me)
+    t.place = _room(me)
     for n, s in list(t.streaks.items()):
         if tick - s.last_seen > _cfg.gap_ticks:
-            del t.streaks[n]
-    found = []
+            _end(t, n, ended)
     for p in getattr(game_state, "visible_players", None) or []:
         n = getattr(p, "name", None)
         pos = getattr(p, "position", None)
@@ -177,52 +219,60 @@ def on_update(name: str, game_state: Any) -> List[Dict[str, Any]]:
             continue
         d = getattr(p, "distance", None)
         d = _hdist(me, pos) if d is None else float(d)
-        if d > _cfg.follow_range or d < _cfg.min_dist:
+        if d > _cfg.follow_range:
             continue
         s = t.streaks.get(n)
         if s is None:
-            s = t.streaks[n] = _Streak(start=tick, last_seen=tick, moved_at_start=t.moved, dist=d)
+            s = t.streaks[n] = _Streak(start=tick, last_seen=tick, moved_at_start=t.moved, moved_last=t.moved)
         else:
             s.sightings += 1
-            s.last_seen, s.dist = tick, d
-        if t.heading is not None:
+            s.last_seen, s.moved_last = tick, t.moved
+        s.dmin, s.dmax = min(s.dmin, d), max(s.dmax, d)
+        if t.heading is not None and d > 0.5:
             rx, rz = pos[0] - me[0], pos[2] - me[2]
-            if rx * t.heading[0] + rz * t.heading[1] < 0:
+            c = (rx * t.heading[0] + rz * t.heading[1]) / math.hypot(rx, rz)
+            if c < -0.5:
                 s.behind += 1
-        if not s.reported and is_following(t, s):
-            s.reported = True
-            found.append(describe(name, n, t, s))
-    return found
+            elif c > 0.5:
+                s.ahead += 1
+            else:
+                s.beside += 1
+        if not s.logged and notable(t, s):
+            s.logged = True
+            f = describe(n, t, s)
+            print(f"[Watch] {name}: {n} と {f['ticks'] // 20} 秒一緒にいる（自分は {f['moved']:.0f} ブロック歩いた。"
+                  f"{_SIDE_JA.get(f['side'], 'あちこち')}、{f['dmin']:.0f}〜{f['dmax']:.0f} ブロック）")
+    return ended
 
 
-def is_following(t: _Track, s: _Streak) -> bool:
-    return (s.last_seen - s.start >= _cfg.follow_ticks and t.moved - s.moved_at_start >= _cfg.follow_moved
-            and s.sightings >= _cfg.min_sightings and (not _cfg.need_behind or s.behind * 2 >= s.sightings))
-
-
-def describe(name: str, other: str, t: _Track, s: _Streak) -> Dict[str, Any]:
-    return {"who": other, "since": s.start, "ticks": s.last_seen - s.start,
-            "moved": round(t.moved - s.moved_at_start, 1), "dist": round(s.dist, 1),
-            "behind": s.behind * 2 >= s.sightings, "last_seen": s.last_seen}
+_SIDE_EN = {"behind": "mostly behind you", "beside": "mostly beside you", "ahead": "mostly ahead of you"}
+_SIDE_JA = {"behind": "おもに後ろ", "beside": "おもに横", "ahead": "おもに前"}
 
 
 def context_line(name: str, tick: Optional[int] = None) -> Optional[str]:
-    """計画の LLM に見せる行。ついてきている人がいなければ None"""
+    """計画の LLM に見せる行。目に留まるほど長く一緒にいる人がいなければ None"""
     t = _tracks.get(name)
     if t is None:
         return None
     now = t.tick if tick is None else tick
     parts = []
     for n, s in t.streaks.items():
-        if not is_following(t, s) or now - s.last_seen > _cfg.show_ticks:
+        if not notable(t, s) or now - s.last_seen > _cfg.show_ticks:
             continue
-        where = "behind you" if s.behind * 2 >= s.sightings else "near you"
-        parts.append(f"{n} has stayed {where} (within {_cfg.follow_range:.0f} blocks) for "
-                     f"{(s.last_seen - s.start) // 20}s while you walked {t.moved - s.moved_at_start:.0f} blocks "
-                     f"(last seen {(now - s.last_seen) // 20}s ago, {s.dist:.0f} blocks away)")
+        parts.append(f"{n} has been within {_cfg.follow_range:.0f} blocks of you for {(s.last_seen - s.start) // 20}s "
+                     f"while you walked {s.moved_last - s.moved_at_start:.0f} blocks "
+                     f"({_SIDE_EN.get(side_of(s), 'around you')}, {s.dmin:.0f}-{s.dmax:.0f} blocks away; "
+                     f"last seen {(now - s.last_seen) // 20}s ago)")
     if not parts:
         return None
-    return "[WATCH] You may be being followed: " + "; ".join(parts) + "."
+    return "[COMPANIONS] " + "; ".join(parts) + ".\n" + HINT
+
+
+def history_text(f: Dict[str, Any]) -> str:
+    side = _SIDE_JA.get(f["side"])
+    where = f"{f['who']} は{side}、" if side else f"{f['who']} の位置はまちまち、"
+    return (f"{f['who']} と {f['ticks'] // 20} 秒一緒にいた（自分は {f['moved']:.0f} ブロック歩いた。"
+            f"{where}{f['dmin']:.0f}〜{f['dmax']:.0f} ブロック）")
 
 
 def _room(pos) -> Optional[str]:
@@ -242,19 +292,15 @@ def _wrap_update(name: str, sb: Any, write: Optional[Callable[..., None]]) -> bo
         res = orig(game_state, *a, **k)
         try:
             for f in on_update(name, game_state):
-                sec = f["ticks"] // 20
-                print(f"[Watch] {name}: {f['who']} が {sec} 秒ついてきている（自分は {f['moved']:.0f} ブロック歩いた・"
-                      f"{'後ろ' if f['behind'] else '近く'}に {f['dist']:.0f} ブロック）")
+                text = history_text(f)
+                print(f"[Watch] {name}: {text}")
                 if write is not None:
                     try:
-                        write(name, int(f["last_seen"]), "followed",
-                              f"{f['who']} が {sec} 秒ついてきていた（自分は {f['moved']:.0f} ブロック歩いた。"
-                              f"{'後ろ' if f['behind'] else '近く'}に {f['dist']:.0f} ブロック）",
-                              data=f, place=_room(getattr(game_state, "own_position", None)))
+                        write(name, int(f["last_seen"]), "together", text, data=f, place=track(name).place)
                     except Exception as e:  # noqa: BLE001
                         print(f"[Watch] {name}: 記録に失敗した（{type(e).__name__}: {e}）")
         except Exception as e:  # noqa: BLE001
-            print(f"[Watch] {name}: 検知に失敗した（{type(e).__name__}: {e}）")
+            print(f"[Watch] {name}: 数えるのに失敗した（{type(e).__name__}: {e}）")
         return res
 
     update._crew_watch = True  # type: ignore[attr-defined]

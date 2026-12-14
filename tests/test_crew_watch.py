@@ -106,7 +106,7 @@ def test_run_wrapper_prepends_only_to_real_code():
     assert agent.run._human_view is True
 
 
-# ── つけられていることへの気づき ─────────────────────────────────────
+# ── 一緒にいた人の記録（同行） ─────────────────────────────────────
 
 def gs(tick, me, others=(), phase=0, ghost=False):
     return NS(tick=tick, phase=phase, is_ghost=ghost, own_position=me,
@@ -125,59 +125,64 @@ def setup_function(_):
     cw.reset()
 
 
-def test_follower_behind_is_detected_once():
-    frames = [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 - 6, 65, 0))]) for t in range(0, 420, 20)]
-    found = walk("Martin", frames)
-    assert [f["who"] for f in found] == ["Olivia"]
-    f = found[0]
-    assert f["ticks"] >= 300 and f["moved"] >= 20 and f["behind"] is True and f["dist"] == 6.0
+def along(who, dx, dz=0.0, t_end=420):
+    """自分が x 方向に歩き、who が (dx, dz) ずれた所にい続ける"""
+    return [gs(t, (t / 10, 65, 0), [(who, (t / 10 + dx, 65, dz))]) for t in range(0, t_end, 20)]
+
+
+def test_companion_behind_is_shown_without_judging():
+    assert walk("Martin", along("Olivia", -6)) == []          # 一緒にいる間は history に書かない
     line = cw.context_line("Martin")
-    assert line.startswith("[WATCH] You may be being followed: Olivia has stayed behind you")
+    assert line.startswith("[COMPANIONS] Olivia has been within 12 blocks of you for 20s while you walked 40 blocks "
+                           "(mostly behind you, 6-6 blocks away")
+    assert line.endswith(cw.HINT) and "follow" not in line.split("\n")[0]
+    ended = walk("Martin", [gs(700, (42, 65, 0))])           # 見えない時間が 200 tick を超えて終わる
+    assert [(f["who"], f["side"], f["ticks"]) for f in ended] == [("Olivia", "behind", 400)]
+    assert cw.history_text(ended[0]) == "Olivia と 20 秒一緒にいた（自分は 40 ブロック歩いた。Olivia はおもに後ろ、6〜6 ブロック）"
 
 
-def test_standing_next_to_someone_is_not_following():
+def test_walking_side_by_side_is_shown_as_beside():
+    # game8：Jason（クルー）が 1 ブロック横を一緒に歩いていた。仕組みは決めつけず「横」と見せる
+    walk("Michael", along("Jason", -0.5, 1.0))
+    assert "(mostly beside you, 1-1 blocks away" in cw.context_line("Michael")
+
+
+def test_someone_ahead_is_shown_as_ahead():
+    walk("Martin", along("Olivia", 5))
+    assert "mostly ahead of you" in cw.context_line("Martin")
+
+
+def test_standing_together_is_not_notable():
     frames = [gs(t, (0, 65, 0), [("Olivia", (3, 65, 0))]) for t in range(0, 1000, 20)]
-    assert walk("Martin", frames) == []
-    assert cw.context_line("Martin") is None
+    assert walk("Martin", frames) == [] and cw.context_line("Martin") is None
+    assert walk("Martin", [gs(1300, (0, 65, 0))]) == []      # 終わっても、歩いていないので残さない
 
 
-def test_gap_longer_than_limit_restarts_the_count():
-    frames = [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 - 6, 65, 0))] if t < 200 or t > 420 else [])
-              for t in range(0, 640, 20)]
-    found = walk("Martin", frames)
-    assert found == []                         # 200〜420 の間見えず、数え直したのでまだ 300 tick たっていない
+def test_short_company_is_not_written():
+    walk("Martin", along("Olivia", -6, t_end=200))
+    assert walk("Martin", [gs(500, (20, 65, 0))]) == []
 
 
 def test_short_gaps_are_bridged():
     frames = [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 - 5, 65, 0))] if t % 100 == 0 else [])
               for t in range(0, 420, 20)]
-    found = walk("Martin", frames)
-    assert [f["who"] for f in found] == ["Olivia"] and found[0]["behind"] is True
+    walk("Martin", frames)
+    assert "Olivia has been within 12 blocks of you for 20s" in cw.context_line("Martin")
 
 
-def test_someone_ahead_is_not_following_me():
-    frames = [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 + 5, 65, 0))]) for t in range(0, 420, 20)]
-    assert walk("Martin", frames) == []                 # 前を歩く人について行っているのは自分
-
-
-def test_walking_side_by_side_is_not_following():
-    # game8：Jason（クルー）が 1 ブロック横を一緒に歩いていたのを「ついてきている」とした
-    frames = [gs(t, (t / 10, 65, 0), [("Jason", (t / 10 - 0.5, 65, 1))]) for t in range(0, 420, 20)]
-    assert walk("Michael", frames) == []
-
-
-def test_meeting_and_far_players_reset():
+def test_meeting_ends_the_company_and_far_players_are_ignored():
     frames = [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 - 6, 65, 0)), ("Far", (t / 10 + 30, 65, 0))])
-              for t in range(0, 200, 20)]
-    frames.append(gs(200, (0, 65, 0), phase=1))
-    frames += [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 - 6, 65, 0))]) for t in range(220, 420, 20)]
-    assert walk("Martin", frames) == []
+              for t in range(0, 420, 20)]
+    walk("Martin", frames)
+    ended = walk("Martin", [gs(420, (0, 65, 0), phase=1)])
+    assert [f["who"] for f in ended] == ["Olivia"] and cw.context_line("Martin") is None
 
 
 def test_context_line_disappears_after_show_ticks():
-    walk("Martin", [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 - 6, 65, 0))]) for t in range(0, 420, 20)])
-    assert cw.context_line("Martin", tick=420) is not None
-    assert cw.context_line("Martin", tick=400 + cw._cfg.show_ticks + 20) is None
+    frames = [gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 - 6, 65, 0))] if t < 400 else []) for t in range(0, 520, 20)]
+    walk("Martin", frames)
+    assert cw.context_line("Martin", tick=500) is not None
+    assert cw.context_line("Martin", tick=380 + cw._cfg.show_ticks + 20) is None
 
 
 def test_install_wraps_crew_only_and_writes_history():
@@ -195,11 +200,14 @@ def test_install_wraps_crew_only_and_writes_history():
     imp = NS(run=lambda: NS(code="x"), role="imposter", bot_name="Olivia", state_builder=builder())
     assert cw.install([crew, imp], store=store) == ["Martin"]
     assert imp.run().code == "x"
-    for t in range(0, 420, 20):
-        crew.state_builder.update(gs(t, (t / 10, 65, 0), [("Olivia", (t / 10 - 6, 65, 0))]))
+    for f in along("Olivia", -6):
+        crew.state_builder.update(f)
+    out = crew.state_builder.summarize_for_context()
+    assert out.startswith("STATE\n[COMPANIONS] Olivia") and out.endswith(cw.HINT)
+    assert crew.state_builder.summarize_for_context._kill_site is True
+    assert lines == []
+    crew.state_builder.update(gs(420, (42, 65, 0), phase=1))  # 会議が始まって同行が終わる
     assert len(lines) == 1
     (name, tick, kind, text), kw = lines[0]
-    assert (name, kind) == ("Martin", "followed") and "Olivia が" in text and "ついてきていた" in text
-    out = crew.state_builder.summarize_for_context()
-    assert out.startswith("STATE\n[WATCH]")
-    assert crew.state_builder.summarize_for_context._kill_site is True
+    assert (name, tick, kind) == ("Martin", 400, "together") and text.startswith("Olivia と 20 秒一緒にいた")
+    assert kw["data"]["side"] == "behind"
