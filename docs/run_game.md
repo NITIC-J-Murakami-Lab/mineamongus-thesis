@@ -86,7 +86,7 @@ cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-
 - 起動時に `[Condition]` で、どの変更が入っているか（入 / －）が一覧で出る。`history/system/condition.json` にも残る。
 - `--human-view` や `--kill-style` などをコマンドではっきり付けると、条件より優先される（`[Condition]` の行に「条件と違う値にした」と出る）。条件どおりに回すときは付けない。
 - `--condition` とは別に、公式の `--preset`（Aria のエージェントの設定。既定 `steve`）がある。こちらは触らない。
-- observation_utils.js の直し（向きの南北の逆転・死体を狙う高さ）は、どの条件でも入る。
+- observation_utils.js の直し（見え方の判定）も条件で切り替わる。向き・死体の高さ・raycast の例外は ①、近くの死体は向きを問わないのは ②。`official` では公式のまま。起動時の `[Sight]` の行で確かめられる。
 
 ### 役職（どの条件でも同じ。④）
 

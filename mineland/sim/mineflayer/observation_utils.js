@@ -335,7 +335,10 @@ class ObservationUtils {
         // EgocentricStateBuilder uses this flag to drop entities the bot
         // cannot visually see (vision-restricted ego).
         //
-        // [mineamongus-thesis の修正] 公式の版から3点を変えた（変えた理由は docs と README を参照）:
+        // [mineamongus-thesis の修正] 公式の版から次の点を変えた（変えた理由は docs と README を参照）。
+        // 試合のスクリプトが環境変数で切り替える（--condition。official では公式のまま）:
+        //   MINEAMONGUS_OFFICIAL_SIGHT=1 … 1〜3 を公式のまま（①。--official-sight）
+        //   MINEAMONGUS_NEAR_CORPSE=0    … 4 を入れない（②。--no-near-corpse）
         //  1. 向き：mineflayer の yaw は bot.lookAt と同じく atan2(-dx, -dz)（0 が北 -z、π が南 +z）。
         //     公式は atan2(-dx, dz) で南北が逆だった。角度の差の折り返しも、負の数の % で崩れないようにした。
         //  2. 死体（armor_stand）は床に半分埋まっている（立つ位置が床より 1.5 下）ので、狙う点を
@@ -345,6 +348,8 @@ class ObservationUtils {
         //     人間は立ち止まると周りを見回すが、ボットは向きを変えないので、背中側 2 ブロックの死体に
         //     250 tick 気づかないことがあった（game3 の Martin）。
         // どの理由で見えない扱いにしたかを "sight" に残す（"ok" | "fov" | "blocked" | "error" | "no_eye"）。
+        const OFFICIAL_SIGHT = process.env.MINEAMONGUS_OFFICIAL_SIGHT === '1';
+        const NEAR_CORPSE = process.env.MINEAMONGUS_NEAR_CORPSE !== '0';
         const botEye = bot.entity ? bot.entity.position.offset(0, 1.62, 0) : null;
         const botYaw = bot.entity ? bot.entity.yaw : 0;
         const FOV_HALF = Math.PI / 3; // ±60° horizontal
@@ -367,7 +372,41 @@ class ObservationUtils {
             // ── in_sight (LOS + frustum) ──
             let in_sight = true;
             let sight = "ok";
-            if (botEye && position) {
+            if (OFFICIAL_SIGHT) {
+                // ── 公式のまま（4 だけは MINEAMONGUS_NEAR_CORPSE で足せる） ──
+                if (botEye && position) {
+                    const targetEye = position.offset(0, 1.5, 0); // ~eye height for players/stands
+                    const dx = targetEye.x - botEye.x;
+                    const dy = targetEye.y - botEye.y;
+                    const dz = targetEye.z - botEye.z;
+                    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+                    // Frustum: yaw delta vs angle-to-target (ignore pitch).
+                    // Minecraft yaw: 0=south(+z), 90=west(-x), 180=north(-z), 270=east(+x).
+                    // angleToTarget in same convention = atan2(-dx, dz).
+                    const nearCorpse = NEAR_CORPSE && name === 'armor_stand' && Math.hypot(dx, dz) <= CORPSE_NEAR;
+                    const angleToTarget = Math.atan2(-dx, dz);
+                    const yawDiff = ((botYaw - angleToTarget + Math.PI) % (2 * Math.PI)) - Math.PI;
+                    if (!nearCorpse && Math.abs(yawDiff) > FOV_HALF) {
+                        in_sight = false;
+                        sight = "fov";
+                    }
+
+                    // LOS raycast (only if frustum already passes).
+                    if (in_sight && dist > 0.5 && bot.world && bot.world.raycast) {
+                        try {
+                            const dir = new Vec3(dx / dist, dy / dist, dz / dist);
+                            const hit = bot.world.raycast(botEye, dir, dist - 0.4);
+                            if (hit) {
+                                in_sight = false;
+                                sight = "blocked";
+                            }
+                        } catch (e) {
+                            // raycast edge cases (unloaded chunks etc.): default to visible
+                        }
+                    }
+                }
+            } else if (botEye && position) {
                 const aim = name === 'armor_stand' ? 2.0 : 1.5;  // 死体は体の高さ、人は目の高さ
                 const targetEye = position.offset(0, aim, 0);
                 const dx = targetEye.x - botEye.x;
@@ -378,7 +417,7 @@ class ObservationUtils {
                 // Frustum: yaw delta vs angle-to-target (ignore pitch).
                 // mineflayer yaw (radians): 0 = north (-z), π/2 = west (-x), π = south (+z).
                 // The yaw that looks at the target is atan2(-dx, -dz) (same as bot.lookAt).
-                const nearCorpse = name === 'armor_stand' && Math.hypot(dx, dz) <= CORPSE_NEAR;
+                const nearCorpse = NEAR_CORPSE && name === 'armor_stand' && Math.hypot(dx, dz) <= CORPSE_NEAR;
                 if (dist > 0.5 && !nearCorpse) {
                     const angleToTarget = Math.atan2(-dx, -dz);
                     let yawDiff = (botYaw - angleToTarget) % TWO_PI;

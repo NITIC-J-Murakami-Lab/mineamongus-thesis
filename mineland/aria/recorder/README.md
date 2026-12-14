@@ -301,6 +301,10 @@ python -m mineland.aria.llm_timing <ログ>/history
 見えない理由を `sight`（`ok` / `fov` / `blocked` / `error` / `no_eye`）として足した。記録係は `track.jsonl` の
 `raw_corpses` に、死体の `in_sight` と `sight` を残す。テストは `tests/test_observation_utils.py`（node で偽物の bot と壁を使う）。
 公式の Lies We Can See とは見え方が変わるので、比べるときは注意する。元のファイルの md5 は `98e3c83edd8a640a96aa7b6f04c8695b`。
+切り替え：上の 3 点は ①（`--official-sight` で公式のまま。`--condition official` で公式）、4 点目の「近くの死体は向きを問わない」は
+②（`--no-near-corpse` で外す。`official` と `fixed` では入らない）。試合のスクリプトが環境変数 `MINEAMONGUS_OFFICIAL_SIGHT`・
+`MINEAMONGUS_NEAR_CORPSE` を設定し、mineflayer（node）がそれを受け継ぐ。起動時に `[Sight]` の行に出る。
+切り替えのテストは `tests/test_observation_sight.py`。
 
 ## 会議の発言と投票（`mineland/aria/meeting_log.py`）
 

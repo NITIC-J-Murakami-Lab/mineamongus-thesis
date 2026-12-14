@@ -183,6 +183,12 @@ def parse_arguments():
                              "2 人をくじでインポスターにする（どの --condition でも同じ。mineland/aria/roles.py を参照）")
     parser.add_argument("--role-seed", type=int, default=None,
                         help="役職のくじの seed（同じ seed なら同じ配役）。付けなければ毎回変わる")
+    parser.add_argument("--official-sight", action="store_true", default=False,
+                        help="見え方の判定（observation_utils.js）を公式のまま（向きの南北が逆・死体を狙う高さ・raycast の例外で"
+                             "見える扱い）。環境変数 MINEAMONGUS_OFFICIAL_SIGHT で mineflayer に渡す")
+    parser.add_argument("--no-near-corpse", action="store_true", default=False,
+                        help="通報できる距離（4 ブロック）の死体を、向きを問わず見える扱いにするのをやめる。"
+                             "環境変数 MINEAMONGUS_NEAR_CORPSE で mineflayer に渡す")
     parser.add_argument("--official-report", action="store_true", default=False,
                         help="死体の通報の JS を公式のまま（死体の真上まで歩けず右クリックしないことが多い）。"
                              "付けなければ 4 ブロック以内で右クリックし、成立するまで最大 3 回。mineland/aria/report_fix.py を参照")
@@ -635,6 +641,13 @@ else:
         os.path.dirname(os.path.abspath(__file__)), "..", game_timing.FUNCTIONS_REL, "missions", "start"))
     if _fix_hits["spawn"] != 20 or _left or _fix_hits["tick"] != 3:
         print(f"[TaskFix] 警告：想定（死体の処理 20・後始末 3・コメントにくっついたコマンドの残り 0）と違う（残り {_left}）")
+
+# ── 見え方の判定（observation_utils.js）：mineflayer は環境変数を受け継ぐので、起動の前に決める ──
+os.environ["MINEAMONGUS_OFFICIAL_SIGHT"] = "1" if args.official_sight else "0"
+os.environ["MINEAMONGUS_NEAR_CORPSE"] = "0" if args.no_near_corpse else "1"
+print("[Sight] 見え方の判定：" + ("公式のまま（向きの南北が逆・死体を狙う高さ 1.5・raycast の例外で見える扱い）"
+                               if args.official_sight else "直した版（向き・死体の高さ 2.0・raycast の例外は見えない扱い）")
+      + "／4 ブロック以内の死体は向きを問わない：" + ("入れない" if args.no_near_corpse else "入れる"))
 
 mland = mineland.make(
     task_id=task_id,
