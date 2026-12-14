@@ -1793,6 +1793,23 @@ finally:
         else:
             result_str = result_map.get(winner, 'TIMEOUT IMPOSTER WIN')
 
+        # 連続で回す仕組み（run_batch.py）が読む、試合の結果
+        try:
+            import json as _json
+            try:
+                _final_tick = int(_obs_tick(obs[0]))
+            except Exception:
+                _final_tick = None
+            with open(os.path.join(history_dir, "system", "result.json"), "w", encoding="utf-8") as _f:
+                _json.dump({"result": result_str, "winner": winner, "steps": step_i + 1,
+                            "wall_sec": round(elapsed, 1), "final_tick": _final_tick,
+                            "max_ticks": args.max_ticks, "condition": args.condition,
+                            "role_seed": args.role_seed, "task_seed": args.task_seed,
+                            "imposters": [c["name"] for c in CHARACTERS if c["role"] == "imposter"]},
+                           _f, ensure_ascii=False, indent=1)
+        except Exception as _e:
+            print(f"[Result] result.json を書けなかった（{type(_e).__name__}: {_e}）")
+
         print(f"\n{'='*60}")
         print(f"  RESULT: {result_str}")
         print(f"  Steps : {step_i + 1}")

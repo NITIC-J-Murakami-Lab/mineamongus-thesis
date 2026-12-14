@@ -17,7 +17,7 @@ git pull origin claude/gracious-edison-xauiq1
 これまで変えたファイルを全部入れる。同じものを入れ直しても問題ない。
 
 ```powershell
-foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
 ```
 
 入ったかを確かめる（`3` と出れば OK）。
@@ -26,7 +26,10 @@ foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "
 docker exec mineamongus2 bash -c 'grep -c -e js_watch.install -e crew_watch.install -e mission_progress.install /root/MineLand/scripts/amongus_2_imposter_6_crewmates_Aria.py'
 ```
 
-新しいファイルを足したときは、この一覧にも足す。
+新しいファイルを足したときは、この一覧と `scripts/deploy.sh` の一覧にも足す。
+
+Linux（Proxmox の VM など）では、リポジトリのフォルダで `git pull && bash scripts/deploy.sh` だけでよい。
+コンテナを並べるときは `bash scripts/deploy.sh mineamongus2 mineamongus3` のように全部の名前を書く。中身が同じかも確かめる。
 
 ## ③ 会議サーバーを立てる（ターミナル 1）
 
@@ -123,6 +126,34 @@ Compress-Archive -Path .\last_game\* -DestinationPath .\last_game.zip -Force
 ## ⑥ zip を送る
 
 `main.log` と `history` フォルダが入っていればよい。解凍したときに「パスに `\` が入っている」という警告が出ることがあるが、害はない。
+
+## ⑦ 続けて回す（本番）
+
+`scripts/run_batch.py` が試合を続けて回す。1 試合ずつ、配役とタスクの seed を `seed-base + 番号` にする。
+条件をまたいで同じ `--seed-base` と番号を使うと、同じ配役・同じタスクで条件だけが違う試合になる（対応のある比較）。
+
+コンテナの中で、会議サーバーを立ててから実行する。`--` の後ろは ④ のオプションから `--condition` を除いたもの。
+
+```bash
+cd /root/MineLand && nohup python scripts/run_batch.py --name parity_A --condition parity --games 50 --seed-base 1000 -- \
+  --no-parallel --verbose --model gpt-6-luna ...（④ と同じ） --meeting brain --floor free --realtime \
+  --crew-tasks 5 --mission-ticks 1200 --kill-cooldown 1800 --max-ticks 40000 > batch_parity_A.log 2>&1 &
+```
+
+- 試合は `batch/<名前>/game_001/` などに残る（`main.log`・`history` もこの中）。結果は `results.csv`・`results.jsonl`・`summary.md`、進み具合は `batch.log`。
+- 止めたいとき：`touch batch/parity_A/STOP`（今の試合が終わったら止まる）。消してから同じコマンドを打てば続きから回る。終わった試合は飛ばす。
+- 1 つのコンテナで同時に 2 試合は回せない（試合ごとにデータパックを書き換えるため）。並べるときはコンテナを分け、番号の範囲を分ける。
+  例：コンテナ A は `--start 1 --games 50`、B は `--start 51 --games 50`（どちらも同じ `--name` と `--seed-base`）。
+- 本番の数：parity 100、official 50、fixed 50。official と fixed は parity と同じ番号（1〜50）を使う。
+- 1 試合が `--timeout-min`（既定 50 分）を超えたら止めて次へ進む。続けて `--max-fail`（既定 3）回失敗したら、バッチごと止まる。
+
+まとめ直すとき（いくつかのフォルダをまとめて、条件ごとの表にする）：
+
+```bash
+cd /root/MineLand && python -m mineland.aria.batch batch/parity_A batch/official_A --csv all.csv
+```
+
+条件ごとに、インポスターの勝率（95% の幅つき）・追放の正しさ・クルーの投票の正しさ・スキップ・勝ち方などが出る。
 
 ## メモ：PowerShell からコンテナにコマンドを送るとき
 
