@@ -17,7 +17,7 @@ git pull origin claude/gracious-edison-xauiq1
 これまで変えたファイルを全部入れる。同じものを入れ直しても問題ない。
 
 ```powershell
-foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
 ```
 
 入ったかを確かめる（`3` と出れば OK）。
@@ -71,7 +71,8 @@ cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-
   --crew-tasks 5 --mission-ticks 600 --kill-cooldown 600 --max-ticks 24000
 ```
 
-起動時に `[Watch]`・`[Progress]`・`[JSTimeout]` の 3 行が出ていれば、最新の版で動いている。
+起動時に `[Roles]`・`[Watch]`・`[Progress]`・`[JSTimeout]` の行が出ていれば、最新の版で動いている。
+`[Roles]` に「警告」が出たら、データパックの役職の行が想定と違うので、試合を止めて知らせる。
 
 ### 実験の条件（`--condition`）
 
@@ -86,6 +87,11 @@ cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-
 - `--human-view` や `--kill-style` などをコマンドではっきり付けると、条件より優先される（`[Condition]` の行に「条件と違う値にした」と出る）。条件どおりに回すときは付けない。
 - `--condition` とは別に、公式の `--preset`（Aria のエージェントの設定。既定 `steve`）がある。こちらは触らない。
 - observation_utils.js の直し（向きの南北の逆転・死体を狙う高さ）は、どの条件でも入る。
+
+### 役職（どの条件でも同じ。④）
+
+- 既定で、試合ごとに 8 人から 2 人をくじでインポスターにする。名前・色・スロットは変えない。起動時の `[Roles]` に配役と seed が出る。
+- `--role-seed 123` で同じ配役を再現できる。`--fixed-roles` で論文どおり（James と Olivia がインポスター）。
 
 - `--kill-cooldown 600` は通報を早く確かめるためのテスト用の短さ。インポスターが強くなりすぎるので、普段の試合は `1200`〜`3600`（公式は 3600）にする。
 - `--mission-ticks 600` もテスト用（公式は 1800 = 90 秒）。

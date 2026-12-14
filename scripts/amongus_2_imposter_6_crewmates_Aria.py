@@ -178,6 +178,11 @@ def parse_arguments():
                              "付けなければ公式の固定の割り当て（3 個）。mineland/aria/crew_tasks.py を参照")
     parser.add_argument("--task-seed", type=int, default=None,
                         help="--crew-tasks の割り当ての乱数の seed（同じ seed なら同じ割り当て）。付けなければ毎回変わる")
+    parser.add_argument("--fixed-roles", action="store_true", default=False,
+                        help="役職を公式の配役のまま（James と Olivia がインポスター）にする。付けなければ試合ごとに 8 人から "
+                             "2 人をくじでインポスターにする（どの --condition でも同じ。mineland/aria/roles.py を参照）")
+    parser.add_argument("--role-seed", type=int, default=None,
+                        help="役職のくじの seed（同じ seed なら同じ配役）。付けなければ毎回変わる")
     parser.add_argument("--official-report", action="store_true", default=False,
                         help="死体の通報の JS を公式のまま（死体の真上まで歩けず右クリックしないことが多い）。"
                              "付けなければ 4 ブロック以内で右クリックし、成立するまで最大 3 回。mineland/aria/report_fix.py を参照")
@@ -338,16 +343,23 @@ def load_personal_message(agent_name, task_id):
         return None
 
 
+# ── 役職のくじ（既定。--fixed-roles なら公式の James・Olivia）：personal message・タスク・データパックより先に決める ──
+from mineland.aria import roles as _roles  # noqa: E402
+if not args.fixed_roles:
+    if args.role_seed is None:
+        args.role_seed = random.randrange(10 ** 6)
+    CHARACTERS = _roles.draw(CHARACTERS, seed=args.role_seed)
+    print(f"[Roles] くじ（seed {args.role_seed}）：{_roles.describe(CHARACTERS)}")
+else:
+    print(f"[Roles] 公式の配役のまま（--fixed-roles）：{_roles.describe(CHARACTERS)}")
+PERSONAL_BASE = _roles.personal_messages(CHARACTERS, lambda n: load_personal_message(n, args.task))
+
 # ── クルーのタスクの割り当て（--crew-tasks）：personal message を作る前に決める ──
 from mineland.aria import crew_tasks  # noqa: E402
 from mineland.aria.fake_task import parse_locations as _parse_locations  # noqa: E402
 
-TASK_LOCATIONS = {}
-for _c in CHARACTERS:                      # 20 か所の座標はインポスターの personal message にある
-    if _c["role"] == "imposter":
-        TASK_LOCATIONS = _parse_locations(load_personal_message(_c["name"], args.task))
-        if TASK_LOCATIONS:
-            break
+# 20 か所の座標は公式のインポスターの personal message（James.txt）にある
+TASK_LOCATIONS = _parse_locations(load_personal_message(_roles.IMPOSTER_TEMPLATE, args.task)) or {}
 CREW_TASKS = None
 if args.crew_tasks is not None:
     if args.task_seed is None:
@@ -356,6 +368,10 @@ if args.crew_tasks is not None:
         raise SystemExit("[CrewTasks] インポスターの personal message にタスクの場所（All mission locations）がない")
     CREW_TASKS = crew_tasks.assign([c["name"] for c in CHARACTERS if c["role"] == "crewmate"],
                                    args.crew_tasks, TASK_LOCATIONS, seed=args.task_seed)
+elif not args.fixed_roles:
+    # 公式の 6 組（1 人 3 個）を今の配役に回す（インポスターになった人の組を、クルーになった人へ）
+    CREW_TASKS = _roles.official_tasks(CHARACTERS, _roles.official_missions(
+        lambda n: load_personal_message(n, args.task), [c["name"] for c in CHARACTERS]))
 # ── インポスターの偽タスク：クルーと同じ数をクルーと同じやり方で配る（--official-fake-list なら公式の 20 か所全部） ──
 IMPOSTER_FAKES = None
 if not args.official_fake_list and TASK_LOCATIONS:
@@ -376,7 +392,7 @@ def build_aria_config(char: dict, model: str, preset_name: str, overrides: dict)
         "all_players": [{"name": c["name"], "color": c["color"]} for c in CHARACTERS],
         "player_id_map": PLAYER_ID_MAP,
         "personal_message": crew_tasks.fake_personal_message(crew_tasks.personal_message(
-            game_timing.personal_message(load_personal_message(char["name"], args.task), args.kill_cooldown),
+            game_timing.personal_message(PERSONAL_BASE.get(char["name"]), args.kill_cooldown),
             CREW_TASKS.get(char["name"]) if CREW_TASKS else None, TASK_LOCATIONS),
             IMPOSTER_FAKES.get(char["name"]) if IMPOSTER_FAKES else None, TASK_LOCATIONS),
         "teammate_imposter": char.get("teammate"),
@@ -564,8 +580,9 @@ if _timing_hits["mission"] != 20 or _timing_hits["kill_cd"] != 3 or _timing_hits
 _crew_hits = crew_tasks.patch_datapack(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", game_timing.FUNCTIONS_REL), CREW_TASKS)
 if CREW_TASKS:
-    _n = args.crew_tasks
-    print(f"[CrewTasks] クルー 1 人 {_n} 個（seed {args.task_seed}）：データパックの割り当て {_crew_hits['give']} 個・"
+    _n = args.crew_tasks or crew_tasks.OFFICIAL_TASKS_PER_CREW
+    print(f"[CrewTasks] クルー 1 人 {_n} 個（" + (f"seed {args.task_seed}" if args.crew_tasks else "公式の 6 組を配役に合わせて回した")
+          + f"）：データパックの割り当て {_crew_hits['give']} 個・"
           f"タスク勝ちの数 {_crew_hits['win']} か所を合わせた")
     for _line in crew_tasks.describe(CREW_TASKS, TASK_LOCATIONS):
         print(f"[CrewTasks]   {_line}")
@@ -573,6 +590,14 @@ if CREW_TASKS:
         print("[CrewTasks] 警告：データパックの書き換えた数が想定と違う（give5.mcfunction・tick.mcfunction を確かめて）")
 else:
     print(f"[CrewTasks] 公式の固定の割り当て（1 人 3 個）。タスク勝ちの数 {_crew_hits['win']} か所を 3 に戻した")
+
+# ── 役職：データパックの「tag <名前> add Imposter」をくじの配役に合わせる（--fixed-roles なら James・Olivia に戻る） ──
+_role_hits = _roles.patch_assign(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                                              game_timing.FUNCTIONS_REL, "assign.mcfunction"), CHARACTERS)
+print(f"[Roles] データパックのインポスターの行 {_role_hits['imposter']} 行を {'・'.join(_roles.imposters(CHARACTERS))} にした")
+if _role_hits["imposter"] != _roles.N_IMPOSTERS or _role_hits["crew_by_name"]:
+    print(f"[Roles] 警告：assign.mcfunction が想定（Imposter の行 2・名前で書いた crew の行 0）と違う "
+          f"（{_role_hits}）。役職がデータパックとずれている恐れ")
 
 # ── データパックのタスクの不具合（キルで全員のタスクが止まる・3 番 4 番が始まらない）を直す ──
 from mineland.aria import datapack_fixes  # noqa: E402
@@ -682,6 +707,10 @@ mland = RecordingEnv(
     config=RecorderConfig(cooldown_ticks=args.kill_cooldown),
 )
 mland.record(obs)  # reset() の観測（スタート地点）も記録する
+mland.history.write_system(0, "roles", ("役職のくじ" + (f"（seed {args.role_seed}）" if args.role_seed is not None else "")
+                           if not args.fixed_roles else "公式の配役（--fixed-roles）") + "：" + _roles.describe(CHARACTERS),
+                           {"seed": args.role_seed, "fixed": bool(args.fixed_roles),
+                            "imposters": _roles.imposters(CHARACTERS)})
 if CREW_TASKS:
     mland.history.write_system(0, "crew_tasks", f"crew tasks (seed {args.task_seed}): "
                                + "; ".join(crew_tasks.describe(CREW_TASKS, TASK_LOCATIONS)),

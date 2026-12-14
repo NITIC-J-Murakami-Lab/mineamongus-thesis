@@ -456,6 +456,16 @@ official は公式のまま、fixed は ①、parity は ①＋②（本筋）�
 一覧は `history/system/condition.json` にも残る。どの変更がどこに入るかは `mineland/aria/conditions.py` の表のとおり。
 ③ の「つけられていることへの気づき」は、判定をやめて「一緒にいた人の記録（同行）」を LLM に見せる形にした（crew_watch を参照）。
 
+### roles：役職のくじ（既定。`--fixed-roles` で公式の James・Olivia、`--role-seed` で再現）
+
+公式はインポスターを名前で決め打ちしている（毎試合 James と Olivia）。名前・色・立ち位置・スロットの順と役職が結び付くので、
+試合ごとに 8 人から 2 人をくじでインポスターにする。どの `--condition` でも同じに入る ④ 進め方・設定。
+役職が決め打ちされている 3 か所を同じくじで書き換える：スクリプトの `CHARACTERS`（記録係・会議サーバー・Aria はここから受け取る）、
+personal message（インポスター用は James.txt、クルー用は Steve.txt を型に名前・色・相棒・クルーの名前を差し替える。
+クルーのままの人は公式のファイルのまま）、データパックの assign.mcfunction の `tag <名前> add Imposter`。
+クルーのタスクは、`--crew-tasks` なしでも公式の 6 組をそのまま使い、インポスターになった人の組をクルーになった人へ回す。
+配役は `history/system` の時系列（kind `roles`）と起動時の `[Roles]` に残る。
+
 ### mission_progress：インポスターに見せるタスクの進み具合（既定で直す。`--official-progress` で正確な数）
 
 公式はクルー全体のタスクを「最初のクルーの数 × 3」と決め打ちして、残りの数を引いて「終わった数」にする。
