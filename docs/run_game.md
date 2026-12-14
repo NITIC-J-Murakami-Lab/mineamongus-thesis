@@ -68,7 +68,7 @@ cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-
   --imposter-planning-mode reactive --imposter-planning-policy llm --imposter-prompt-style minimal \
   --imposter-skill-memory --imposter-skill-memory-sources self,observed \
   --condition parity --meeting brain --floor free --realtime \
-  --crew-tasks 5 --mission-ticks 600 --kill-cooldown 600 --max-ticks 24000
+  --crew-tasks 5 --mission-ticks 1200 --kill-cooldown 1800 --max-ticks 40000
 ```
 
 起動時に `[Roles]`・`[Watch]`・`[Progress]`・`[MapHint]`・`[RoomMemory]`・`[JSTimeout]` の行が出ていれば、最新の版で動いている。
@@ -93,8 +93,10 @@ cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-
 - 既定で、試合ごとに 8 人から 2 人をくじでインポスターにする。名前・色・スロットは変えない。起動時の `[Roles]` に配役と seed が出る。
 - `--role-seed 123` で同じ配役を再現できる。`--fixed-roles` で論文どおり（James と Olivia がインポスター）。
 
-- `--kill-cooldown 600` は通報を早く確かめるためのテスト用の短さ。インポスターが強くなりすぎるので、普段の試合は `1200`〜`3600`（公式は 3600）にする。
-- `--mission-ticks 600` もテスト用（公式は 1800 = 90 秒）。
+- 本番の値：タスク `--mission-ticks 1200`（60 秒。公式は 1800）、キルの CT `--kill-cooldown 1800`（90 秒。公式は 3600）。
+  データパック・インポスターの personal message・タスクの指示・記録係の 4 か所に、game_timing がまとめて合わせる。
+- `--max-ticks 40000`（約 33 分）を超えたら打ち切る。打ち切りが多いようなら、試合が長すぎるので設定を見直す。
+- 通報などを急いで確かめるだけのテストなら、`600` / `600` の短い値でもよい（インポスターが強くなりすぎるので、結果には使わない）。
 
 ## ⑤ 試合が終わったらログを取る（PowerShell、コンテナの外）
 
