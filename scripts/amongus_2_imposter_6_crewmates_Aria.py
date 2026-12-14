@@ -201,6 +201,9 @@ def parse_arguments():
     parser.add_argument("--no-follow-watch", action="store_true", default=False,
                         help="クルーに一緒にいた人の記録（同行）を見せるのをやめる（公式にはない。--condition full のときだけ入る）。"
                              "mineland/aria/crew_watch.py を参照")
+    parser.add_argument("--no-map-hint", action="store_true", default=False,
+                        help="探索中にマップの説明（部屋ごとの歩ける点・部屋のつながり・今いる部屋）を見せるのをやめる"
+                             "（公式は部屋の名前だけ）。mineland/aria/map_hint.py を参照")
     parser.add_argument("--official-progress", action="store_true", default=False,
                         help="インポスターに見せるクルー全体のタスクの進み具合を、公式どおり正確な数（5/30 など）にする。"
                              "付けなければ大まかな段階（early / mid / late。本物の Among Us のタスクバーに近い）。"
@@ -820,6 +823,14 @@ if not args.wander:
           + ("正確な数で見せる（--official-progress）" if args.official_progress
              else "大まかな段階（early / mid / late）で見せる")
           + f"（全体はクルーの数 × {args.crew_tasks or 3} 個）")
+
+# ── 探索中のマップの説明（mineland/aria/map_hint.py） ──
+if not args.no_map_hint and not args.wander:
+    from mineland.aria import map_hint
+    _mh = map_hint.install(agents[:active_agents])
+    print(f"[MapHint] {', '.join(_mh) or '誰も'}：探索中にマップの説明（部屋ごとの歩ける点・つながり・今いる部屋）を見せる")
+else:
+    print("[MapHint] マップの説明は見せない（公式どおり部屋の名前だけ）")
 
 # ── インポスターの探索：タスクの場所を巡回する（mineland/aria/patrol.py） ──
 if not args.official_explore and not args.wander:

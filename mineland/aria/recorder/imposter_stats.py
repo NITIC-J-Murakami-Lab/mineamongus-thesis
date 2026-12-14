@@ -17,6 +17,8 @@
     to_kill    アタック可能になってからキルするまでの tick（キルごと）
     to_sight   アタック可能になってから、最初に仲間以外が見えるまでの tick（アタック可能になった回ごと）
     patrol     巡回を選んだ回数（patrol.jsonl があれば）
+    explore    探索のひと続き（EXPLORE が続いた間。アタック可能かは問わない）ごとの、入った部屋の数（Hallway は数えない。
+               始めにいた部屋も 1）と歩いた距離。中央値で出す（map_hint の前後を比べる）
 """
 
 from __future__ import annotations
@@ -50,6 +52,31 @@ def roles(truth: List[Dict[str, Any]]) -> Dict[str, str]:
     for d in truth:
         if d.get("observer") and d.get("role"):
             out.setdefault(d["observer"], d["role"])
+    return out
+
+
+def explore_spread(rows: List[Dict[str, Any]]) -> List[Dict[str, float]]:
+    """EXPLORE のひと続きごとの {"rooms": 入った部屋の数, "dist": 歩いた距離（xz）, "ticks": 長さ}"""
+    out: List[Dict[str, float]] = []
+    cur: Optional[Dict[str, Any]] = None
+    for d in rows:
+        on = d.get("mode") == "EXPLORE" and (d.get("phase") or 0) == 0 and d.get("pos")
+        if not on:
+            if cur:
+                out.append({"rooms": len(cur["rooms"]), "dist": round(cur["dist"], 1),
+                            "ticks": cur["last"] - cur["start"]})
+            cur = None
+            continue
+        pos, tick, room = d["pos"], int(d.get("tick", 0)), d.get("room")
+        if cur is None:
+            cur = {"rooms": [], "dist": 0.0, "start": tick, "last": tick, "pos": pos}
+        else:
+            cur["dist"] += ((pos[0] - cur["pos"][0]) ** 2 + (pos[2] - cur["pos"][2]) ** 2) ** 0.5
+            cur["pos"], cur["last"] = pos, tick
+        if room and room != "Hallway" and room not in cur["rooms"]:
+            cur["rooms"].append(room)
+    if cur:
+        out.append({"rooms": len(cur["rooms"]), "dist": round(cur["dist"], 1), "ticks": cur["last"] - cur["start"]})
     return out
 
 
@@ -87,7 +114,10 @@ def stats_for(name: str, mates: List[str], rows: List[Dict[str, Any]], kills: Li
         if before:
             to_kill.append(k - before[-1])
     mine = [p for p in patrol if p.get("who") == name]
+    spread = explore_spread(rows)
     return {
+        "explore_rooms": [e["rooms"] for e in spread],
+        "explore_dist": [e["dist"] for e in spread],
         "ready": ready,
         "crew_seen": round(seen / ready, 3) if ready else None,
         "modes": {m: round(v / ready, 3) for m, v in modes.most_common()} if ready else {},
@@ -119,15 +149,16 @@ def _med(xs: List[int]) -> str:
 
 def render(res: Dict[str, Dict[str, Any]]) -> str:
     lines = ["| インポスター | キルできる時間 | クルーが見えていた | 探索 | キル | タスクのふり | キル数 | "
-             "キルまで（中央値） | 最初に見えるまで（中央値） | 巡回 |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "キルまで（中央値） | 最初に見えるまで（中央値） | 巡回 | 探索 1 回の部屋数（中央値） | 探索 1 回の距離（中央値） |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for n, s in res.items():
         md = s["modes"]
         pct = lambda v: "-" if v is None else f"{v * 100:.0f}%"  # noqa: E731
         lines.append(f"| {n} | {s['ready']} | {pct(s['crew_seen'])} | {pct(md.get('EXPLORE', 0))} | "
                      f"{pct(md.get('KILL', 0))} | {pct(md.get('MISSION', 0))} | {s['kills']} | "
                      f"{_med(s['to_kill'])} ({len(s['to_kill'])}) | {_med(s['to_sight'])} ({len(s['to_sight'])}) | "
-                     f"{s['patrol']}/{s['move_decisions']} |")
+                     f"{s['patrol']}/{s['move_decisions']} | {_med(s['explore_rooms'])} ({len(s['explore_rooms'])}) | "
+                     f"{_med(s['explore_dist'])} |")
     return "\n".join(lines)
 
 

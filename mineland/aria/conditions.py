@@ -56,6 +56,8 @@ ITEMS: Tuple[Item, ...] = (
          "インポスターの偽タスク（20 か所全部 → クルーと同じ数を配る。本家の Among Us と同じ）"),
     Item("official_progress", ("--official-progress",), (True, True, False, False), "②",
          "インポスターに見せるタスクの進み具合（正確な数 → 大まかな段階）"),
+    Item("no_map_hint", ("--no-map-hint",), (True, True, False, False), "②",
+         "探索中のマップの説明（部屋の座標・つながり。人間はマップが見え、会議では map.md を渡している）"),
     # ③ 戦略の追加
     Item("kill_style", ("--kill-style",), ("vlm", "vlm", "vlm", "hunt"), "③",
          "狩りの JS（GoalFollow で追い、振り向いて目撃者を確かめる）"),
