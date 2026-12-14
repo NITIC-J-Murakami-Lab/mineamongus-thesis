@@ -201,6 +201,9 @@ def parse_arguments():
     parser.add_argument("--no-follow-watch", action="store_true", default=False,
                         help="クルーに一緒にいた人の記録（同行）を見せるのをやめる（公式にはない。--condition full のときだけ入る）。"
                              "mineland/aria/crew_watch.py を参照")
+    parser.add_argument("--no-room-memory", action="store_true", default=False,
+                        help="探索中に自分が最近いた部屋（直近 5 部屋と、出てから何秒か）を見せるのをやめる"
+                             "（公式にはない）。mineland/aria/room_memory.py を参照")
     parser.add_argument("--no-map-hint", action="store_true", default=False,
                         help="探索中にマップの説明（部屋ごとの歩ける点・部屋のつながり・今いる部屋）を見せるのをやめる"
                              "（公式は部屋の名前だけ）。mineland/aria/map_hint.py を参照")
@@ -831,6 +834,14 @@ if not args.no_map_hint and not args.wander:
     print(f"[MapHint] {', '.join(_mh) or '誰も'}：探索中にマップの説明（部屋ごとの歩ける点・つながり・今いる部屋）を見せる")
 else:
     print("[MapHint] マップの説明は見せない（公式どおり部屋の名前だけ）")
+# 自分が最近いた部屋（mineland/aria/room_memory.py）。[MAP] の後に出るよう、map_hint の後に付ける
+if not args.no_room_memory and not args.wander:
+    from mineland.aria import room_memory
+    _rm = room_memory.install(agents[:active_agents])
+    print(f"[RoomMemory] {', '.join(_rm) or '誰も'}：探索中に自分が最近いた部屋（直近 {room_memory.MAX_ROOMS} 部屋と、"
+          "出てから何秒か）を見せる")
+else:
+    print("[RoomMemory] 最近いた部屋は見せない")
 
 # ── インポスターの探索：タスクの場所を巡回する（mineland/aria/patrol.py） ──
 if not args.official_explore and not args.wander:

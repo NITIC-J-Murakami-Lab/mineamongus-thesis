@@ -58,6 +58,8 @@ ITEMS: Tuple[Item, ...] = (
          "インポスターに見せるタスクの進み具合（正確な数 → 大まかな段階）"),
     Item("no_map_hint", ("--no-map-hint",), (True, True, False, False), "②",
          "探索中のマップの説明（部屋の座標・つながり。人間はマップが見え、会議では map.md を渡している）"),
+    Item("no_room_memory", ("--no-room-memory",), (True, True, False, False), "②",
+         "探索中に自分が最近いた部屋（直近 5 部屋と出てからの秒。人間は自分の足取りを覚えている）"),
     # ③ 戦略の追加
     Item("kill_style", ("--kill-style",), ("vlm", "vlm", "vlm", "hunt"), "③",
          "狩りの JS（GoalFollow で追い、振り向いて目撃者を確かめる）"),

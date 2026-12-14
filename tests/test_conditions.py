@@ -15,7 +15,7 @@ from mineland.aria import conditions as cd  # noqa: E402
 def fresh():
     # スクリプトの argparse の既定値
     return NS(official_task_bugs=False, official_report=False, official_surveillance=False, official_attack_ready=False,
-              official_fake_task=False, official_fake_list=False, human_view=False, no_glance=False, official_progress=False, no_map_hint=False, kill_style="hunt",
+              official_fake_task=False, official_fake_list=False, human_view=False, no_glance=False, official_progress=False, no_map_hint=False, no_room_memory=False, kill_style="hunt",
               no_shadow=False, kill_escape=True, official_kill_flow=False, official_explore=False,
               no_follow_watch=False)
 
@@ -25,7 +25,7 @@ def groups_on(rows):
 
 
 @pytest.mark.parametrize("cond,want", [
-    ("official", (0, 0, 0)), ("fixed", (5, 0, 0)), ("parity", (5, 5, 0)), ("full", (5, 5, 6))])
+    ("official", (0, 0, 0)), ("fixed", (5, 0, 0)), ("parity", (5, 6, 0)), ("full", (5, 6, 6))])
 def test_each_condition_turns_on_its_groups(cond, want):
     a = fresh()
     rows = cd.apply(a, cond, [])
@@ -38,7 +38,7 @@ def test_parity_values():
     a = fresh()
     cd.apply(a, "parity", [])
     assert a.human_view is True and a.kill_style == "vlm" and a.kill_escape is False and a.no_follow_watch is True
-    assert a.official_report is False and a.no_glance is False and a.official_progress is False and a.no_map_hint is False
+    assert a.official_report is False and a.no_glance is False and a.official_progress is False and a.no_map_hint is False and a.no_room_memory is False
 
 
 def test_explicit_flags_win_and_are_reported():
