@@ -283,6 +283,20 @@ def parse_arguments():
 
 
 args = parse_arguments()
+
+
+class _EarlyTee:
+    """main.log を開く前の表示（[Condition]・[Roles] など）も、開いた後で main.log に書き写す"""
+    def __init__(self, stream):
+        self.stream, self.lines = stream, []
+    def write(self, s):
+        self.lines.append(s)
+        return self.stream.write(s)
+    def flush(self):
+        self.stream.flush()
+
+
+_early_stdout = sys.stdout = _EarlyTee(sys.stdout)
 # ── 実験の条件（--condition）：①②③の変更の組をまとめて決める（mineland/aria/conditions.py） ──
 from mineland.aria import conditions as _conditions  # noqa: E402
 _condition_rows = _conditions.apply(args, args.condition, sys.argv[1:])
@@ -477,6 +491,8 @@ os.makedirs(log_base_dir, exist_ok=True)
 
 main_log_path = os.path.join(log_base_dir, "main.log")
 main_log_file = open(main_log_path, "w", buffering=1)
+sys.stdout = _early_stdout.stream
+main_log_file.write("".join(_early_stdout.lines))   # ログを書き始める前に出した行
 
 thread_local = threading.local()
 
