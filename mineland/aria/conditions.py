@@ -52,6 +52,8 @@ ITEMS: Tuple[Item, ...] = (
          "人間と同じ見え方（見えている人と死体だけ・JS の bot も）"),
     Item("no_glance", ("--no-glance",), (True, True, False, False), "②",
          "立ち止まっている間の見回し"),
+    Item("official_fake_list", ("--official-fake-list",), (True, True, False, False), "②",
+         "インポスターの偽タスク（20 か所全部 → クルーと同じ数を配る。本家の Among Us と同じ）"),
     Item("official_progress", ("--official-progress",), (True, True, False, False), "②",
          "インポスターに見せるタスクの進み具合（正確な数 → 大まかな段階）"),
     # ③ 戦略の追加

@@ -177,3 +177,36 @@ def personal_message(text: Optional[str], missions: Optional[Sequence[int]],
     loc_lines = "".join(f"{indent}{i}: ({locations[i][0]}, {locations[i][1]}, {locations[i][2]})\n" for i in ms)
     new = _PM_LOCS.sub(lambda m: f"{m.group(1)}\n{loc_lines}", new, count=1)
     return new
+
+
+# ── インポスターの偽タスク（--official-fake-list でないとき） ──────────────────
+#
+# 公式のインポスターの personal message には、偽タスクの場所として 20 か所全部が並ぶ。本家の Among Us では、インポスターにも
+# クルーと同じ数の偽タスクが、クルーと同じやり方で配られる（こなしてもバーは進まない。偽装の手がかり）。
+# クルーとは別にくじを引く（一緒に引くと、クルーの使っていない場所に偏り、かえって目立つ）。
+
+_PM_ALL_LOCS = re.compile(r"^-\s*All mission locations:[ \t]*\n(?:[ \t]*\d+:.*\n?)+", re.M)
+
+
+def assign_fake(imposters: Sequence[str], n: int, locations: Mapping[int, Pos],
+                seed: Optional[int] = None) -> Dict[str, List[int]]:
+    """インポスターごとに n 個の偽タスク（クルーと同じルール：全部違う部屋・互いに遠い場所）"""
+    return assign(imposters, n, locations, seed=None if seed is None else seed + 7919)
+
+
+def fake_personal_message(text: Optional[str], fakes: Optional[Sequence[int]],
+                          locations: Mapping[int, Pos]) -> Optional[str]:
+    """インポスターの personal message の「All mission locations」（20 か所）を、配られた偽タスクだけにする"""
+    if not text or not fakes:
+        return text
+    ms = list(fakes)
+    lines = [f"- Your fake missions are: {', '.join(str(i) for i in ms)} "
+             f"(the same number of tasks as each Crewmate has; pretend to do these)",
+             "- Your fake mission locations:"]
+    lines += [f"  {i}: ({locations[i][0]}, {locations[i][1]}, {locations[i][2]})" for i in ms]
+    new, k = _PM_ALL_LOCS.subn("\n".join(lines) + "\n", text, count=1)
+    return new if k else text
+
+
+def describe_fake(fakes: Sequence[int], locations: Mapping[int, Pos]) -> str:
+    return ", ".join(f"{m}（{_room(locations[m]) or '?'}）" for m in fakes)

@@ -368,6 +368,12 @@ python -m pytest tests/test_recorder.py -q
 `--fake-task-ticks` にする（0 なら公式の 90 秒）。`--official-fake-task` で公式のままにできる。
 ログに `[FakeTask] James → mission7 (107, 65, 87)、200 tick` が出る。
 
+**配られた偽タスク（②。`--official-fake-list` で公式の 20 か所全部）**：本家の Among Us と同じく、インポスターにもクルーと同じ数
+（`--crew-tasks`、なければ 3）の偽タスクを、クルーと同じやり方（全部違う部屋・互いに遠い場所。クルーとは別のくじ）で配る。
+personal message の「All mission locations」（20 か所）を配った N か所に書き換えるので、ふりの候補はその N か所になる。
+ふりをした場所は一覧から消し、全部やり終えたら最初に戻す（直前の 1 か所は続けて選ばせない）。配った偽タスクは
+truth（`fake_tasks`）と本人の history.md（「偽タスク」）に残す。会議サーバーは history.md を読むので、会議の嘘も一覧と合う。
+
 ### crew_tasks：クルーのタスクの割り当て（`--crew-tasks N` / `--task-seed S`）
 
 公式は 1 人 3 個を名前の直書きで固定している（`missions/give5.mcfunction`。毎試合同じで、Noah は 3 つとも

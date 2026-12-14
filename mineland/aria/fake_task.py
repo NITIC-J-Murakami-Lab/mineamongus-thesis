@@ -30,7 +30,9 @@ _STAY = re.compile(r"IMPORTANT: After pressing the button.*$", re.S)
 @dataclass
 class FakeTaskConfig:
     stay_ticks: int = 200     # ボタンを押したあと、その場にいる tick（0 なら公式の 90 秒の指示のまま）
-    avoid_recent: int = 2     # 直前に使ったこの数の場所は選ばせない
+    avoid_recent: int = 2     # 直前に使ったこの数の場所は選ばせない（cycle=False のとき）
+    cycle: bool = False       # 配られた偽タスク（--official-fake-list でないとき）：ふりをした場所は一覧から消し、
+                              # 全部やり終えたら最初に戻す（クルーのタスクが減っていくのと同じ見え方。見回る範囲も広がる）
 
 
 _cfg = FakeTaskConfig()
@@ -102,11 +104,20 @@ def _wrap(agent: Any, locs: Dict[int, Tuple[int, int, int]]) -> None:
         return
     orig_run = mm.run
     recent: List[str] = []
+    faked: List[str] = []        # cycle：今の周でふりをした場所
     name = getattr(agent, "bot_name", "?")
 
     def run(raw_obs, game_state, state_builder, *args, **kwargs):
-        keys = [f"mission{i}" for i in sorted(locs) if f"mission{i}" not in recent] or \
-               [f"mission{i}" for i in sorted(locs)]
+        every = [f"mission{i}" for i in sorted(locs)]
+        if _cfg.cycle:
+            keys = [k for k in every if k not in faked]
+            if not keys:                                 # 全部やり終えたら最初に戻す（直前の 1 か所は続けて選ばせない）
+                last = faked[-1:]
+                faked.clear()
+                keys = [k for k in every if k not in last] or every
+                print(f"[FakeTask] {name}: 配られた偽タスクを全部ふりし終えたので、最初に戻す")
+        else:
+            keys = [k for k in every if k not in recent] or every
         # キルの現場の近くは外す（kill_site.py。キルからしばらくの間・次の会議まで）
         try:
             from mineland.aria import kill_site
@@ -121,6 +132,8 @@ def _wrap(agent: Any, locs: Dict[int, Tuple[int, int, int]]) -> None:
             res = orig_run(raw_obs, game_state, state_builder, *args, **kwargs)
         key = ((res or {}).get("metadata") or {}).get("mission")
         if key and key != "none":
+            if _cfg.cycle and key not in faked:
+                faked.append(key)
             recent.append(key)
             while len(recent) > max(0, _cfg.avoid_recent):
                 recent.pop(0)
@@ -129,7 +142,8 @@ def _wrap(agent: Any, locs: Dict[int, Tuple[int, int, int]]) -> None:
             except ValueError:
                 pos = None
             stay = f"{_cfg.stay_ticks} tick" if _cfg.stay_ticks > 0 else "公式どおり 1800 tick"
-            print(f"[FakeTask] {name} → {key} {pos}、{stay}")
+            left = f"、残り {len([k for k in every if k not in faked])} か所" if _cfg.cycle else ""
+            print(f"[FakeTask] {name} → {key} {pos}、{stay}{left}")
         else:
             print(f"[FakeTask] {name} → 選べなかった（{key}）")
         return res

@@ -154,3 +154,52 @@ def test_fake_plan_replaces_only_the_wait_sentence():
     assert out.startswith("Complete mission2. Go. This is a FAKE task") and "1800" not in out
     assert ft.fake_plan(plan, 0) == plan
     assert ft.fake_plan("no marker", 50).endswith(ft.stay_text(50))
+
+
+# ── 配られた偽タスク（--official-fake-list でないとき） ──────────────────
+
+FULL_PM = """[Fake Mission Locations]
+- You cannot actually complete missions, but you CAN pretend to work on one.
+- All mission locations:
+  1: (81, 65, 65)    2: (101, 65, 89)   3: (107, 65, 125)  4: (118, 65, 114)
+  5: (106, 65, 94)   6: (123, 65, 62)   7: (97, 65, 39)    8: (91, 65, 116)
+  9: (97, 65, 125)  10: (107, 65, 87)  11: (119, 65, 82)  12: (111, 65, 79)
+ 13: (102, 65, 35)  14: (98, 65, 61)   15: (86, 65, 56)   16: (81, 65, 55)
+ 17: (106, 65, 60)  18: (127, 65, 73)  19: (114, 65, 51)  20: (126, 65, 67)
+
+[Communication Constraints]
+- Do NOT reveal or hint at your role.
+"""
+
+
+def test_fake_list_is_dealt_like_crew_tasks():
+    from mineland.aria import crew_tasks as ct
+    locs = ft.parse_locations(FULL_PM)
+    fakes = ct.assign_fake(["James", "Olivia"], 5, locs, seed=3)
+    assert ct.assign_fake(["James", "Olivia"], 5, locs, seed=3) == fakes          # 同じ seed なら同じ
+    for ms in fakes.values():
+        assert len(ms) == 5 and len({ct._room(locs[m]) for m in ms}) == 5      # 全部違う部屋
+    pm = ct.fake_personal_message(FULL_PM, fakes["James"], locs)
+    assert "All mission locations" not in pm and "[Communication Constraints]" in pm
+    assert f"- Your fake missions are: {', '.join(map(str, fakes['James']))}" in pm
+    assert ft.parse_locations(pm) == {m: locs[m] for m in fakes["James"]}       # ふりの仕組みはこの N か所だけ読む
+    assert all(official_lookup(pm, m) == locs[m] for m in fakes["James"])       # 公式の読み取りでも読める
+    assert ct.fake_personal_message(FULL_PM, None, locs) == FULL_PM
+
+
+def test_cycle_removes_faked_spots_and_starts_over():
+    from mineland.aria import crew_tasks as ct
+    locs = ft.parse_locations(FULL_PM)
+    pm = ct.fake_personal_message(FULL_PM, [2, 7, 13], locs)
+    mod = make_mod()
+    offered = []
+    imp = NS(bot_name="James", role="imposter",
+             mission_module=mod.MissionModule(pm, lambda p: offered.append(list(p)) or p[0]))
+    ft.install([imp], ft.FakeTaskConfig(cycle=True), mission_mod=mod)
+    for _ in range(5):
+        imp.mission_module.run(None, None, SB(), None)
+    assert offered[0] == ["mission2", "mission7", "mission13"]
+    assert offered[1] == ["mission7", "mission13"]
+    assert offered[2] == ["mission13"]
+    assert offered[3] == ["mission2", "mission7"]             # 全部終えたら最初に戻る（直前の 13 は続けて選ばせない）
+    assert offered[4] == ["mission7", "mission13"]

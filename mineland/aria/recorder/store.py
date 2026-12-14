@@ -44,7 +44,7 @@ KIND_LABELS = {
     "self_dead": "死亡", "self_ejected": "追放", "death_notice": "死亡の知らせ",
     "report": "通報", "report_notice": "通報の知らせ", "meeting_start": "会議開始", "meeting_end": "会議終了",
     "vote_result": "投票の結果", "vote_result_fix": "投票の結果（訂正）",
-    "followed": "尾行", "together": "同行",
+    "followed": "尾行", "together": "同行", "fake_tasks": "偽タスク",
 }
 
 

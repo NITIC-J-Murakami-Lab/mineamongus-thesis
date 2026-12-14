@@ -218,6 +218,10 @@ def parse_arguments():
                              "偽タスクの一覧と座標の修正はどちらでも入る。mineland/aria/fake_task.py を参照")
     parser.add_argument("--official-fake-task", action="store_true", default=False,
                         help="インポスターのタスクのふりを公式のまま（一覧が空で mission=none になる）にする")
+    parser.add_argument("--official-fake-list", action="store_true", default=False,
+                        help="インポスターの偽タスクを公式どおり 20 か所全部にする。付けなければ、本家の Among Us と同じく、"
+                             "クルーと同じ数（--crew-tasks、なければ 3）をクルーと同じやり方で配り、ふりをした場所は一覧から消して"
+                             "全部やり終えたら最初に戻す（②。mineland/aria/crew_tasks.py・fake_task.py を参照）")
     parser.add_argument("--kill-style", choices=["hunt", "vlm"], default="hunt",
                         help="hunt：狙う相手を決めたら 1 つの JS で追いかけ（GoalFollow）、振り向いて目撃者を確かめてキルする"
                              "（目撃者がいたら次は VLM の確認に任せる）。vlm：論文どおり。mineland/aria/hunt.py を参照")
@@ -352,6 +356,13 @@ if args.crew_tasks is not None:
         raise SystemExit("[CrewTasks] インポスターの personal message にタスクの場所（All mission locations）がない")
     CREW_TASKS = crew_tasks.assign([c["name"] for c in CHARACTERS if c["role"] == "crewmate"],
                                    args.crew_tasks, TASK_LOCATIONS, seed=args.task_seed)
+# ── インポスターの偽タスク：クルーと同じ数をクルーと同じやり方で配る（--official-fake-list なら公式の 20 か所全部） ──
+IMPOSTER_FAKES = None
+if not args.official_fake_list and TASK_LOCATIONS:
+    if args.task_seed is None:
+        args.task_seed = random.randrange(10 ** 6)
+    IMPOSTER_FAKES = crew_tasks.assign_fake([c["name"] for c in CHARACTERS if c["role"] == "imposter"],
+                                            args.crew_tasks or 3, TASK_LOCATIONS, seed=args.task_seed)
 
 
 def build_aria_config(char: dict, model: str, preset_name: str, overrides: dict) -> AriaConfig:
@@ -364,9 +375,10 @@ def build_aria_config(char: dict, model: str, preset_name: str, overrides: dict)
         "vlm_model": model,
         "all_players": [{"name": c["name"], "color": c["color"]} for c in CHARACTERS],
         "player_id_map": PLAYER_ID_MAP,
-        "personal_message": crew_tasks.personal_message(
+        "personal_message": crew_tasks.fake_personal_message(crew_tasks.personal_message(
             game_timing.personal_message(load_personal_message(char["name"], args.task), args.kill_cooldown),
             CREW_TASKS.get(char["name"]) if CREW_TASKS else None, TASK_LOCATIONS),
+            IMPOSTER_FAKES.get(char["name"]) if IMPOSTER_FAKES else None, TASK_LOCATIONS),
         "teammate_imposter": char.get("teammate"),
     }
     for key, val in overrides.items():
@@ -674,6 +686,15 @@ if CREW_TASKS:
     mland.history.write_system(0, "crew_tasks", f"crew tasks (seed {args.task_seed}): "
                                + "; ".join(crew_tasks.describe(CREW_TASKS, TASK_LOCATIONS)),
                                {"seed": args.task_seed, "tasks": CREW_TASKS})
+if IMPOSTER_FAKES:
+    mland.history.write_system(0, "fake_tasks", "imposter fake tasks: " + "; ".join(
+        f"{n}: {crew_tasks.describe_fake(ms, TASK_LOCATIONS)}" for n, ms in IMPOSTER_FAKES.items()),
+        {"seed": args.task_seed, "fakes": IMPOSTER_FAKES})
+    for _n, _ms in IMPOSTER_FAKES.items():   # 本人の history.md にも（会議サーバーが読むので、会議の嘘も一覧と合う）
+        mland.history.write_line(_n, 0, "fake_tasks", "偽タスクとして配られた（こなしたふりをする場所）："
+                                 + crew_tasks.describe_fake(_ms, TASK_LOCATIONS), data={"fakes": _ms})
+    for _n, _ms in IMPOSTER_FAKES.items():
+        print(f"[FakeTask] {_n} の偽タスク：{crew_tasks.describe_fake(_ms, TASK_LOCATIONS)}")
 if args.llm_timing:
     # 計画の 0：LLM の呼び出しの回数と時間を history/system/llm_calls.jsonl・decisions.jsonl に残す
     from mineland.aria import llm_timing
@@ -690,8 +711,11 @@ if not args.wander:
 # ── インポスターのタスクのふり：mineland/aria/fake_task.py ──
 if not args.official_fake_task and not args.wander:
     from mineland.aria import fake_task
-    _faked = fake_task.install(agents[:active_agents], fake_task.FakeTaskConfig(stay_ticks=args.fake_task_ticks))
-    print(f"[FakeTask] {', '.join(_faked) or '誰も'} のタスクのふりを直す（偽タスクの 20 か所から選ぶ、"
+    _faked = fake_task.install(agents[:active_agents], fake_task.FakeTaskConfig(stay_ticks=args.fake_task_ticks,
+                                                                                cycle=IMPOSTER_FAKES is not None))
+    print(f"[FakeTask] {', '.join(_faked) or '誰も'} のタスクのふりを直す（"
+          + ("配られた偽タスクから選び、ふりをした場所は消して全部終えたら最初に戻す、" if IMPOSTER_FAKES
+             else "偽タスクの 20 か所から選ぶ、")
           + (f"ボタンの前に {args.fake_task_ticks} tick）" if args.fake_task_ticks > 0 else "立ち止まりは公式どおり 1800 tick）"))
 
 # ── 人間と同じ見え方（--human-view）：mineland/aria/human_view.py ──
