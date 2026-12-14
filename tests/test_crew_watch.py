@@ -39,6 +39,8 @@ let bot = {
   for (let k = 0; k < SC.steps; k++) {
     if (SC.walk_until && k < SC.walk_until) bot.entity.position = bot.entity.position.clone(), bot.entity.position.x += 1;
     if (SC.turn_at === k) bot.entity.yaw += 1.0;
+    bot.phase = (k >= SC.phase_from && k < SC.phase_until) ? 1 : 0;
+    if (SC.ghost_at >= 0 && k >= SC.ghost_at) bot.ghost = 1;
     cbs.forEach(f => f());
     out.yaws.push(+bot.entity.yaw.toFixed(3));
   }
@@ -49,7 +51,8 @@ let bot = {
 
 
 def glance(**sc):
-    base = {"runs": 1, "steps": 20, "walk_until": 0, "turn_at": -1, "abort": False}
+    base = {"runs": 1, "steps": 20, "walk_until": 0, "turn_at": -1, "abort": False,
+            "phase_from": -1, "phase_until": -1, "ghost_at": -1}
     base.update(sc)
     js = HARNESS.replace("__SC__", json.dumps(base)).replace("__CODE__", cw.build_glance_js(cw.WatchConfig()))
     r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=20)
@@ -92,6 +95,22 @@ def test_glance_waits_after_another_js_turned_the_bot():
     out = glance(steps=6, turn_at=2)          # 見張りの JS が向きを変えたら、また 40 tick 待つ
     assert out["looks"] == []
     assert glance(steps=7, turn_at=2)["looks"] == pytest.approx([1.0 + 1.571], abs=1e-3)
+
+
+@needs_node
+def test_glance_stops_during_meeting():
+    out = glance(steps=30, phase_from=0, phase_until=30)      # 会議の間はずっと止まっていても回らない
+    assert out["looks"] == []
+    # 途中で会議になったら止まり、会議が明けてから 40 tick 待って回る
+    out = glance(steps=17, phase_from=5, phase_until=12)
+    assert out["looks"] == pytest.approx([1.571, 3.142], abs=1e-3)
+    assert out["yaws"][11] == pytest.approx(1.571, abs=1e-3)   # 会議の前の 1 回だけ
+    assert out["yaws"][15] == pytest.approx(3.142, abs=1e-3)   # 明けて 4 回目
+
+
+@needs_node
+def test_glance_stops_for_ghost():
+    assert glance(steps=20, ghost_at=0)["looks"] == []
 
 
 def test_run_wrapper_prepends_only_to_real_code():

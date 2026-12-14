@@ -62,6 +62,10 @@ def build_glance_js(cfg: Optional[WatchConfig] = None) -> str:
     const __iv = setInterval(() => {{
       try {{
         if (!__b.entity) return;
+        // 会議・投票の間（phase が 0 以外）とゴーストは回さない。止まっていた時間も数え直す（会議明けにすぐ回らない）
+        if (Number(__b.phase || 0) !== 0 || Number(__b.ghost || 0) > 0) {{
+          __last = null; __yaw = null; __still = 0; return;
+        }}
         const p = __b.entity.position;
         const moving = (__last && p.distanceTo(__last) > 0.05)
           || (__b.pathfinder && typeof __b.pathfinder.isMoving === 'function' && __b.pathfinder.isMoving());
