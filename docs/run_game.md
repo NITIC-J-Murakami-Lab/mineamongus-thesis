@@ -17,7 +17,7 @@ git pull origin claude/gracious-edison-xauiq1
 これまで変えたファイルを全部入れる。同じものを入れ直しても問題ない。
 
 ```powershell
-foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
 ```
 
 入ったかを確かめる（`3` と出れば OK）。
@@ -142,6 +142,8 @@ cd /root/MineLand && nohup python scripts/run_batch.py --name parity_A --conditi
 
 - 試合は `batch/<名前>/game_001/` などに残る（`main.log`・`history` もこの中）。結果は `results.csv`・`results.jsonl`・`summary.md`、進み具合は `batch.log`。
 - 止めたいとき：`touch batch/parity_A/STOP`（今の試合が終わったら止まる）。消してから同じコマンドを打てば続きから回る。終わった試合は飛ばす。
+- すぐ止めたいときは Ctrl+C（裏で回しているなら `kill <run_batch.py の PID>`）。今の試合も一緒に止まり、次に同じコマンドを打つとその試合からやり直す。
+- 結果を書いたあと 2 分（`--grace-sec`）たっても試合のプロセスが残っていたら、止めて次へ進む（試合のスクリプト自体も、最後の片付けを 60 秒で打ち切る）。
 - 1 つのコンテナで同時に 2 試合は回せない（試合ごとにデータパックを書き換えるため）。並べるときはコンテナを分け、番号の範囲を分ける。
   例：コンテナ A は `--start 1 --games 50`、B は `--start 51 --games 50`（どちらも同じ `--name` と `--seed-base`）。
 - 本番の数：parity 100、official 50、fixed 50。official と fixed は parity と同じ番号（1〜50）を使う。

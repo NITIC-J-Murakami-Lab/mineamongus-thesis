@@ -96,6 +96,8 @@ if mode == "fail":
     sys.exit(1)
 if mode == "hang":
     time.sleep(60)
+if mode == "slow":
+    time.sleep(2)
 s = root / "history" / "system"
 s.mkdir(parents=True, exist_ok=True)
 (s / "condition.json").write_text(json.dumps({"condition": a[a.index("--condition") + 1]}))
@@ -103,6 +105,8 @@ s.mkdir(parents=True, exist_ok=True)
 (s / "result.json").write_text(json.dumps({"result": "IMPOSTER WIN" if seed % 2 else "CREWMATE MISSION WIN",
                                            "role_seed": seed, "task_seed": int(a[a.index("--task-seed") + 1]),
                                            "extra": a}))
+if mode == "linger":
+    time.sleep(60)
 '''
 
 
@@ -158,3 +162,47 @@ def test_timeout_kills_the_game(fake, monkeypatch):
 def test_reserved_options_are_refused():
     with pytest.raises(SystemExit):
         run_batch.parse(["--name", "t", "--condition", "parity", "--games", "1", "--", "--condition", "official"])
+
+
+def test_lingering_game_is_stopped_after_result(fake, monkeypatch):
+    monkeypatch.setenv("FAKE_MODE", "linger")
+    t0 = __import__("time").time()
+    run_batch.main(args("--games", "1", "--grace-sec", "1"))
+    out = fake / "batch" / "t"
+    assert __import__("time").time() - t0 < 30
+    assert "秒たっても終わらないので止めた" in (out / "batch.log").read_text()
+    row = json.loads((out / "results.jsonl").read_text().strip().splitlines()[-1])
+    assert row["status"] == "ok"
+
+
+WRAPPER = r'''
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import run_batch
+run_batch.GAME_SCRIPT = Path(sys.argv[2])
+run_batch.ROOT = Path(sys.argv[3])
+run_batch.main(sys.argv[4:])
+'''
+
+
+def test_sigterm_stops_the_running_game(fake, tmp_path):
+    import os, signal, subprocess, time
+    w = tmp_path / "wrap.py"
+    w.write_text(WRAPPER, encoding="utf-8")
+    env = dict(os.environ, FAKE_MODE="hang")
+    scripts = str(Path(__file__).resolve().parents[1] / "scripts")
+    p = subprocess.Popen([sys.executable, str(w), scripts, str(fake / "fake_game.py"), str(fake),
+                          *args("--games", "2")], env=env, cwd=str(Path(__file__).resolve().parents[1]))
+    log = fake / "batch" / "t" / "batch.log"
+    for _ in range(100):
+        if log.exists() and "game_001 を始める" in log.read_text():
+            break
+        time.sleep(0.1)
+    time.sleep(0.5)
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=40) == 0
+    text = log.read_text()
+    assert "試合も止めた" in text and "game_002" not in text
+    left = subprocess.run(["pgrep", "-f", str(fake / "fake_game.py")], capture_output=True, text=True).stdout
+    assert left.strip() == ""

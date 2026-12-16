@@ -10,7 +10,9 @@
   - 試合は batch/<名前>/game_<番号>/ に残す（--agent-save-root）。結果は batch/<名前>/results.csv と results.jsonl
   - 結果の残っている試合は飛ばす（止まっても、同じコマンドで続きから回せる）。途中で止まった試合のフォルダは
     game_<番号>.failed-<時刻> に名前を変えて残し、やり直す
-  - batch/<名前>/STOP を置くと、今の試合が終わったところで止まる
+  - batch/<名前>/STOP を置くと、今の試合が終わったところで止まる。Ctrl+C（や kill）はすぐ止まり、今の試合も止める
+    （その試合は、次に同じコマンドを打つとやり直す）
+  - 結果を書いたあと --grace-sec 秒（既定 120）たっても試合のプロセスが残っていたら、止めて次へ進む
   - 試合が続けて --max-fail 回うまくいかなかったら止まる（API キーが切れたまま空回りしないように）
   - --meeting brain のときは、試合の前に会議サーバー（/health）が応えるかを確かめる
 """
@@ -50,6 +52,8 @@ def parse(argv):
     ap.add_argument("--seed-base", type=int, default=1000, help="i 試合目の seed は seed-base + i")
     ap.add_argument("--out-root", type=str, default="batch")
     ap.add_argument("--timeout-min", type=float, default=50.0, help="1 試合の時間の上限（分）。超えたら止める")
+    ap.add_argument("--grace-sec", type=float, default=120.0,
+                    help="結果（result.json）が出てから、試合のプロセスが終わるのを待つ秒数。超えたら止める")
     ap.add_argument("--max-fail", type=int, default=3, help="続けてこの回数うまくいかなかったら止める")
     ap.add_argument("--rest-sec", type=float, default=10.0, help="試合と試合の間に待つ秒数")
     a = ap.parse_args(mine)
@@ -91,6 +95,32 @@ def kill_tree(proc):
             pass
 
 
+def _raise_interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
+def wait_game(proc, result_path, timeout_sec, grace_sec, poll=2.0):
+    """試合が終わるのを待つ。"done"（自分で終わった）・"timeout"（時間の上限）・"linger"（結果を書いたのに
+    grace_sec 秒たっても終わらない）のどれかを返す。"done" 以外は止めてから返す"""
+    t0 = time.time()
+    seen = None
+    while True:
+        try:
+            proc.wait(timeout=poll)
+            return "done"
+        except subprocess.TimeoutExpired:
+            pass
+        now = time.time()
+        if seen is None and result_path.exists():
+            seen = now
+        if seen is not None and now - seen >= grace_sec:
+            kill_tree(proc)
+            return "linger"
+        if now - t0 >= timeout_sec:
+            kill_tree(proc)
+            return "timeout"
+
+
 def log(msg, path):
     line = f"[Batch {datetime.now():%m-%d %H:%M:%S}] {msg}"
     print(line, flush=True)
@@ -98,16 +128,8 @@ def log(msg, path):
         f.write(line + "\n")
 
 
-def main(argv=None):
-    a, rest = parse(sys.argv[1:] if argv is None else argv)
-    out = (ROOT / a.out_root / a.name).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    runlog = out / "batch.log"
-    url = brain_url(rest)
-    (out / "command.json").write_text(json.dumps({"argv": sys.argv, "condition": a.condition,
-                                                   "seed_base": a.seed_base, "game_args": rest},
-                                                  ensure_ascii=False, indent=1), encoding="utf-8")
-    log(f"{a.name}：{a.condition} を {a.games} 試合（{a.start}〜{a.start + a.games - 1} 番、seed {a.seed_base}+番号）", runlog)
+def run_games(a, rest, out, runlog, url):
+    """試合を順に回す。Ctrl+C（KeyboardInterrupt）は、回している試合を止めてから上に投げる"""
     fails = 0
     for i in range(a.start, a.start + a.games):
         if (out / "STOP").exists():
@@ -131,10 +153,16 @@ def main(argv=None):
         with open(gdir / "runner_stdout.log", "w", encoding="utf-8") as so:
             proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=so, stderr=subprocess.STDOUT, start_new_session=True)
             try:
-                proc.wait(timeout=a.timeout_min * 60)
-            except subprocess.TimeoutExpired:
-                log(f"game_{i:03d}：{a.timeout_min:g} 分を超えたので止めた", runlog)
+                why = wait_game(proc, gdir / "history" / "system" / "result.json", a.timeout_min * 60, a.grace_sec)
+            except KeyboardInterrupt:
                 kill_tree(proc)
+                log(f"game_{i:03d}：Ctrl+C か kill で止められたので、試合も止めた（同じコマンドで、この試合からやり直せる）",
+                    runlog)
+                raise
+            if why == "timeout":
+                log(f"game_{i:03d}：{a.timeout_min:g} 分を超えたので止めた", runlog)
+            elif why == "linger":
+                log(f"game_{i:03d}：結果が出てから {a.grace_sec:g} 秒たっても終わらないので止めた", runlog)
         row = batch.game_row(gdir)
         row["batch"], row["seed"], row["runner_min"] = a.name, seed, round((time.time() - t0) / 60, 1)
         with open(out / "results.jsonl", "a", encoding="utf-8") as f:
@@ -148,6 +176,25 @@ def main(argv=None):
             log(f"{fails} 試合続けてうまくいかなかったので止める（game_{i:03d}/runner_stdout.log を見る）", runlog)
             break
         time.sleep(a.rest_sec)
+
+
+def main(argv=None):
+    a, rest = parse(sys.argv[1:] if argv is None else argv)
+    out = (ROOT / a.out_root / a.name).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    runlog = out / "batch.log"
+    url = brain_url(rest)
+    (out / "command.json").write_text(json.dumps({"argv": sys.argv, "condition": a.condition,
+                                                   "seed_base": a.seed_base, "game_args": rest},
+                                                  ensure_ascii=False, indent=1), encoding="utf-8")
+    log(f"{a.name}：{a.condition} を {a.games} 試合（{a.start}〜{a.start + a.games - 1} 番、seed {a.seed_base}+番号）", runlog)
+    old_term = signal.signal(signal.SIGTERM, _raise_interrupt)   # kill でも Ctrl+C と同じに止める
+    try:
+        run_games(a, rest, out, runlog, url)
+    except KeyboardInterrupt:
+        log("Ctrl+C か kill で止めた", runlog)
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
     rows = [batch.game_row(g) for g in batch.find_games([str(out)])]
     summary = batch.summarize(rows)
     (out / "summary.md").write_text(summary + "\n", encoding="utf-8")

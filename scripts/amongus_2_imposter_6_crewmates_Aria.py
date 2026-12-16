@@ -1852,8 +1852,10 @@ finally:
         pass
 
     try:
-        mland.close()
-        print(f"Finished. Logs: {log_base_dir}")
+        # 片付けで止まってプロセスが残らないように、時間を区切る（mineland/aria/shutdown.py）
+        from mineland.aria.shutdown import close_with_timeout
+        how = close_with_timeout(mland, timeout=60.0, log=lambda m: print(m, flush=True))
+        print(f"Finished ({how}). Logs: {log_base_dir}", flush=True)
     except Exception:
         pass
 
