@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 変えたファイルをコンテナに入れる（Linux の VM 用。Windows では docs/run_game.md ② の PowerShell を使う）。
+# 変えたファイルをコンテナに入れる（Linux の VM 用。手順は docs/run_game.md ①。Windows では付録 B の PowerShell を使う）。
 #   bash scripts/deploy.sh                       # mineamongus2 に入れる
 #   bash scripts/deploy.sh mineamongus2 mineamongus3   # 並べて回すコンテナ全部に入れる
 set -euo pipefail

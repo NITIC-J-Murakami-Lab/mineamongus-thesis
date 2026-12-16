@@ -1,46 +1,56 @@
-# 試合を回す手順
+# 試合を回す手順（Proxmox の VM）
 
-PowerShell で実行する。2 回目以降は ③〜⑥ だけでよい（コードが変わったときは ①② も）。
+試合は Proxmox の VM（Ubuntu 24.04、ユーザー `nayuta`）の中の Docker コンテナ `mineamongus2` で回す。
+VM には SSH で入り、tmux の中で作業する（SSH が切れても試合は止まらない）。
 
-## ① 手元のリポジトリを最新にする
+| どこ | 何がある |
+|---|---|
+| VM の `~/mineamongus-thesis` | このリポジトリ（deploy key で clone 済み）。`git pull` で最新にし、`scripts/deploy.sh` でコンテナに入れる |
+| コンテナ `mineamongus2` の `/root/MineLand` | 試合を動かす MineLand。会議サーバー（`brain/`）・試合のスクリプト・`batch/`（結果）・`logs/` もここ |
+| コンテナの `/root/MineLand/scripts/.env` | API キー。**イメージにも入っているので、イメージや tar を GitHub やクラウドに上げない** |
 
-リポジトリのフォルダで実行する。
+ふだんの流れは ①〜④（1 試合だけ試す）か、①〜③ と ⑥（続けて回す）。
 
-```powershell
-git pull origin claude/gracious-edison-xauiq1
+## ① 最新にする（コードが変わったとき）
+
+VM で、リポジトリのフォルダから実行する。
+
+```bash
+cd ~/mineamongus-thesis && git pull && bash scripts/deploy.sh
 ```
 
-`git log --oneline -1` で最新のコミットになっているか確かめられる。
+最後に `[mineamongus2] 29 個入った（<コミット>）` と出れば OK。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
 
-## ② Docker にコピーする
+- `brain/core.py` と `brain/meeting_server.py` も入れ替わるので、会議サーバー（③）を立てているときは、Ctrl+C して立て直す。
+- 試合やバッチを回している最中には入れない（回している試合のファイルが途中で変わる）。終わってから入れる。
+- コンテナを並べているときは `bash scripts/deploy.sh mineamongus2 mineamongus3` のように全部の名前を書く。
+- 新しいファイルを足したときは、`scripts/deploy.sh` の `FILES` に足す。
 
-これまで変えたファイルを全部入れる。同じものを入れ直しても問題ない。
+## ② tmux を開く
 
-```powershell
-foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+```bash
+tmux new -s mine
 ```
 
-入ったかを確かめる（`3` と出れば OK）。
+2 つのウィンドウを使う。ウィンドウ 1 に会議サーバー（③）、ウィンドウ 2 に試合（④・⑥）。
 
-```powershell
-docker exec mineamongus2 bash -c 'grep -c -e js_watch.install -e crew_watch.install -e mission_progress.install /root/MineLand/scripts/amongus_2_imposter_6_crewmates_Aria.py'
-```
+| 操作 | キー |
+|---|---|
+| ウィンドウを作る | `Ctrl+b` → `c` |
+| ウィンドウを切り替える | `Ctrl+b` → `0` / `1`（番号）、`Ctrl+b` → `n`（次） |
+| 抜ける（中の作業は続く） | `Ctrl+b` → `d` |
+| 戻る（SSH を入り直したあとも） | `tmux attach -t mine` |
+| 上にさかのぼってログを読む | `Ctrl+b` → `[`（矢印・PageUp で動かし、`q` で戻る） |
 
-新しいファイルを足したときは、この一覧と `scripts/deploy.sh` の一覧にも足す。
-`brain/` のファイルも入れ替わるので、会議サーバー（③）を立てているときは立て直す。
+どちらのウィンドウでも、まずコンテナに入る。
 
-Linux（Proxmox の VM など）では、リポジトリのフォルダで `git pull && bash scripts/deploy.sh` だけでよい。
-コンテナを並べるときは `bash scripts/deploy.sh mineamongus2 mineamongus3` のように全部の名前を書く。中身が同じかも確かめる。
-
-## ③ 会議サーバーを立てる（ターミナル 1）
-
-コンテナに入る。
-
-```powershell
+```bash
 docker exec -it mineamongus2 bash
 ```
 
-中で deepagents の環境に切り替える。
+## ③ 会議サーバーを立てる（ウィンドウ 1）
+
+コンテナの中で deepagents の環境に切り替える。
 
 ```bash
 conda activate deepagents
@@ -52,15 +62,12 @@ conda activate deepagents
 cd /root/MineLand/brain && python meeting_server.py --port 8765 --env-file ../scripts/.env
 ```
 
-## ④ 試合を回す（ターミナル 2）
+`../scripts/.env を読みました（API キー: OPENAI_API_KEY …）` と出て、待ち受けになれば OK。
+このウィンドウはそのまま置いておく（試合の会議の発言・投票、tips の書き直しの様子がここに出る）。
 
-もう一つ PowerShell を開いて、コンテナに入る。
+## ④ 1 試合だけ回す（ウィンドウ 2・確認用）
 
-```powershell
-docker exec -it mineamongus2 bash
-```
-
-中で試合を始める（いつもの環境のままでよい）。
+コンテナの中（いつもの環境のまま。deepagents にはしない）で始める。
 
 ```bash
 cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-parallel --verbose --model gpt-6-luna \
@@ -75,8 +82,11 @@ cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-
   --crew-tasks 5 --mission-ticks 1200 --kill-cooldown 1800 --max-ticks 40000
 ```
 
-起動時に `[Roles]`・`[Watch]`・`[Progress]`・`[MapHint]`・`[RoomMemory]`・`[JSTimeout]` の行が出ていれば、最新の版で動いている。
-`[Roles]` に「警告」が出たら、データパックの役職の行が想定と違うので、試合を止めて知らせる。
+- 起動時に `[Roles]`・`[Watch]`・`[Progress]`・`[MapHint]`・`[RoomMemory]`・`[JSTimeout]` の行が出ていれば、最新の版で動いている。
+  `[Roles]` に「警告」が出たら、データパックの役職の行が想定と違うので、試合を止めて知らせる。
+- 終わると最後に `Finished (closed). Logs: …` と出る。片付け（MineLand を閉じる処理）が 60 秒で終わらなかったときは
+  `Finished (timeout)` になるが、結果はもう書いてあるので問題ない。
+- ログは `/root/MineLand/logs/<日付>/<時刻>/<…>/` にできる（取り方は ⑤）。
 
 ### 実験の条件（`--condition`）
 
@@ -92,86 +102,149 @@ cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-
 - `--condition` とは別に、公式の `--preset`（Aria のエージェントの設定。既定 `steve`）がある。こちらは触らない。
 - observation_utils.js の直し（見え方の判定）も条件で切り替わる。向き・死体の高さ・raycast の例外は ①、近くの死体は向きを問わないのは ②。`official` では公式のまま。起動時の `[Sight]` の行で確かめられる。
 
-### 役職（どの条件でも同じ。④）
+### 役職とタイミング（どの条件でも同じ）
 
 - 既定で、試合ごとに 8 人から 2 人をくじでインポスターにする。名前・色・スロットは変えない。起動時の `[Roles]` に配役と seed が出る。
 - `--role-seed 123` で同じ配役を再現できる。`--fixed-roles` で論文どおり（James と Olivia がインポスター）。
-
 - 本番の値：タスク `--mission-ticks 1200`（60 秒。公式は 1800）、キルの CT `--kill-cooldown 1800`（90 秒。公式は 3600）。
   データパック・インポスターの personal message・タスクの指示・記録係の 4 か所に、game_timing がまとめて合わせる。
 - `--max-ticks 40000`（約 33 分）を超えたら打ち切る。打ち切りが多いようなら、試合が長すぎるので設定を見直す。
 - 通報などを急いで確かめるだけのテストなら、`600` / `600` の短い値でもよい（インポスターが強くなりすぎるので、結果には使わない）。
 
-## ⑤ 試合が終わったらログを取る（PowerShell、コンテナの外）
+## ⑤ ログを取って送る
 
-ログを受け取りたいフォルダで、3 行を順に実行する。試合が終わってから、次の試合を始める前に取る（一番新しい試合のフォルダを取るため）。
+コンテナ → VM → 手元の PC の順に運ぶ。ログには API キーは入っていない（`.env` は運ばない）。
 
-前回の分を消す（初回なら何も起きない）。
+**VM で**（コンテナの外。tmux の新しいウィンドウか、別の SSH で）。初回だけ zip を入れる。
 
-```powershell
-Remove-Item -Recurse -Force .\last_game, .\last_game.zip -ErrorAction SilentlyContinue
+```bash
+sudo apt install -y zip
 ```
 
-一番新しい試合のログフォルダを `last_game` にコピーする。
+1 試合だけ回したとき（④）は、一番新しい試合のフォルダを取る。
 
-```powershell
-$d = (docker exec mineamongus2 bash -c 'ls -td /root/MineLand/logs/*/*/*/ | head -1').Trim(); docker cp "mineamongus2:$($d)." .\last_game
+```bash
+mkdir -p ~/games && d=$(docker exec mineamongus2 bash -c 'ls -td /root/MineLand/logs/*/*/*/ | head -1') && docker cp "mineamongus2:${d}." ~/games/last_game && cd ~/games && rm -f last_game.zip && zip -qr last_game.zip last_game && rm -rf last_game && ls -lh last_game.zip
 ```
 
-zip にまとめる。
+バッチ（⑥）なら、バッチのフォルダごと取る（例：`vm_test`）。
 
-```powershell
-Compress-Archive -Path .\last_game\* -DestinationPath .\last_game.zip -Force
+```bash
+mkdir -p ~/games && docker cp mineamongus2:/root/MineLand/batch/vm_test ~/games/vm_test && cd ~/games && zip -qr vm_test.zip vm_test && ls -lh vm_test.zip
 ```
 
-## ⑥ zip を送る
+**手元の PC で**（PowerShell）。`<VM の IP>` は VM に SSH するときと同じもの。
 
-`main.log` と `history` フォルダが入っていればよい。解凍したときに「パスに `\` が入っている」という警告が出ることがあるが、害はない。
+```powershell
+scp nayuta@<VM の IP>:~/games/vm_test.zip .
+```
 
-## ⑦ 続けて回す（本番）
+zip には `main.log` と `history` フォルダ（バッチなら `game_<番号>/` ごと、`batch.log`・`results.csv`・`summary.md` も）が入っていればよい。
+
+## ⑥ 続けて回す（本番・ウィンドウ 2）
 
 `scripts/run_batch.py` が試合を続けて回す。1 試合ずつ、配役とタスクの seed を `seed-base + 番号` にする。
 条件をまたいで同じ `--seed-base` と番号を使うと、同じ配役・同じタスクで条件だけが違う試合になる（対応のある比較）。
 
-コンテナの中で、会議サーバーを立ててから実行する。`--` の後ろは ④ のオプションから `--condition` を除いたもの。
+会議サーバー（③）を立ててから、ウィンドウ 2 のコンテナの中で実行する。`--` の後ろは ④ のオプションから `--condition` を除いたもの。
+tmux の中なので `nohup` や `&` は付けずにそのまま回す（Ctrl+C で止められるように）。
 
 ```bash
-cd /root/MineLand && nohup python scripts/run_batch.py --name parity_A --condition parity --games 50 --seed-base 1000 -- \
-  --no-parallel --verbose --model gpt-6-luna ...（④ と同じ） --meeting brain --floor free --realtime \
-  --crew-tasks 5 --mission-ticks 1200 --kill-cooldown 1800 --max-ticks 40000 > batch_parity_A.log 2>&1 &
+cd /root/MineLand && python scripts/run_batch.py --name parity_A --condition parity --games 50 --seed-base 1000 -- \
+  --no-parallel --verbose --model gpt-6-luna \
+  --state-mode privileged --module-policy vlm --vlm-kill-fallback -1 \
+  --memory-mode semantic --memory-belief-update llm --reflection-mode meeting \
+  --planning-mode reactive --planning-policy llm --prompt-style minimal \
+  --skill-memory --skill-memory-sources self,observed \
+  --imposter-memory-mode semantic --imposter-memory-belief-update llm --imposter-reflection-mode meeting \
+  --imposter-planning-mode reactive --imposter-planning-policy llm --imposter-prompt-style minimal \
+  --imposter-skill-memory --imposter-skill-memory-sources self,observed \
+  --meeting brain --floor free --realtime \
+  --crew-tasks 5 --mission-ticks 1200 --kill-cooldown 1800 --max-ticks 40000
 ```
 
+- 画面には 1 試合ごとの結果だけが出る。試合の中身は `batch/<名前>/game_<番号>/runner_stdout.log` と `main.log`。
 - 試合は `batch/<名前>/game_001/` などに残る（`main.log`・`history` もこの中）。結果は `results.csv`・`results.jsonl`・`summary.md`、進み具合は `batch.log`。
-- 止めたいとき：`touch batch/parity_A/STOP`（今の試合が終わったら止まる）。消してから同じコマンドを打てば続きから回る。終わった試合は飛ばす。
-- すぐ止めたいときは Ctrl+C（裏で回しているなら `kill <run_batch.py の PID>`）。今の試合も一緒に止まり、次に同じコマンドを打つとその試合からやり直す。
-- 結果を書いたあと 2 分（`--grace-sec`）たっても試合のプロセスが残っていたら、止めて次へ進む（試合のスクリプト自体も、最後の片付けを 60 秒で打ち切る）。
-- 1 つのコンテナで同時に 2 試合は回せない（試合ごとにデータパックを書き換えるため）。並べるときはコンテナを分け、番号の範囲を分ける。
-  例：コンテナ A は `--start 1 --games 50`、B は `--start 51 --games 50`（どちらも同じ `--name` と `--seed-base`）。
 - 本番の数：parity 100、official 50、fixed 50。official と fixed は parity と同じ番号（1〜50）を使う。
 - 1 試合が `--timeout-min`（既定 50 分）を超えたら止めて次へ進む。続けて `--max-fail`（既定 3）回失敗したら、バッチごと止まる。
+- 結果を書いたあと 2 分（`--grace-sec`）たっても試合のプロセスが残っていたら、止めて次へ進む。
 
-まとめ直すとき（いくつかのフォルダをまとめて、条件ごとの表にする）：
+### 止める・続きから回す
+
+- 今の試合が終わったら止める：コンテナの中で `touch /root/MineLand/batch/parity_A/STOP`。
+  消してから同じコマンドを打てば続きから回る（終わった試合は飛ばす）。
+- すぐ止める：ウィンドウ 2 で Ctrl+C。今の試合も一緒に止まり、次に同じコマンドを打つとその試合からやり直す。
+- VM やコンテナが再起動したとき：コンテナは自動で立ち上がる（`--restart unless-stopped`）が、会議サーバーとバッチは
+  立ち上がらない。② ③ をやり直し、同じ run_batch のコマンドを打てば続きから回る。
+
+### 様子を見る（VM で、コンテナの外）
+
+```bash
+docker exec mineamongus2 tail -n 20 /root/MineLand/batch/parity_A/batch.log
+```
+
+```bash
+docker stats --no-stream
+```
+
+バッチを止めたあとに試合のプロセスが残っていないか（何も出なければ OK。残っていたら `docker exec mineamongus2 kill <PID>`）：
+
+```bash
+docker exec mineamongus2 bash -c 'ps aux | grep -E "amongus_2|node|java" | grep -v grep'
+```
+
+### まとめ直す
+
+いくつかのフォルダをまとめて、条件ごとの表にする（コンテナの中で）。
 
 ```bash
 cd /root/MineLand && python -m mineland.aria.batch batch/parity_A batch/official_A --csv all.csv
 ```
 
 条件ごとに、インポスターの勝率（95% の幅つき）・追放の正しさ・クルーの投票の正しさ・スキップ・勝ち方などが出る。
+tips の版を固定した試合（⑧）は、条件と版の組ごとに分かれる。
+
+## ⑦ コンテナを並べて回す
+
+1 つのコンテナで同時に 2 試合は回せない（試合ごとにデータパックを書き換えるため）。並べるときはコンテナを増やす。
+VM の CPU・メモリに余裕があるか（⑥ の `docker stats`）を見てから決める。
+
+同じイメージから 2 つ目を作る（ポートだけずらす）。
+
+```bash
+docker run -dit --name mineamongus3 --restart unless-stopped -p 25566:25565 mineamongus:snap
+```
+
+両方に最新のファイルを入れる。
+
+```bash
+cd ~/mineamongus-thesis && bash scripts/deploy.sh mineamongus2 mineamongus3
+```
+
+- 会議サーバーはコンテナごとに立てる（試合は自分のコンテナの中の `127.0.0.1:8765` に聞きに行く）。
+  tmux のウィンドウを 2 つ足し、`docker exec -it mineamongus3 bash` で入って ③ と ⑥ を同じように行う。
+- 番号の範囲を分ける。どちらも同じ `--name` と `--seed-base` にする。
+  例：mineamongus2 は `--start 1 --games 50`、mineamongus3 は `--start 51 --games 50`。
+- 結果は別々のコンテナにできるので、⑤ で両方の `batch/<名前>` を取り、`python -m mineland.aria.batch` に両方を渡してまとめる。
 
 ## ⑧ tips を書き直しながら回す（別の実験：自己強化）
 
 試合を重ねるごとに、会議のプロンプトに入れる tips（6項目の心得）を LLM のコーチが書き直していく。
-本筋（⑦）とは別の実験。おすすめの設定は、クルーだけを鍛え、インポスターは固定（tips なし）、5 試合ごとに書き直す。
+本筋（⑥）とは別の実験。おすすめの設定は、クルーだけを鍛え、インポスターは固定（tips なし）、5 試合ごとに書き直す。
+
+会議サーバー（③）が新しい版（`/coach` がある版）で立っていること。① のあとに立て直していなければ、立て直す。
+ウィンドウ 2 のコンテナの中で実行する。
 
 ```bash
-cd /root/MineLand && nohup python scripts/run_batch.py --name evo_crew --condition parity --games 40 --seed-base 5000 \
+cd /root/MineLand && python scripts/run_batch.py --name evo_crew --condition parity --games 40 --seed-base 5000 \
   --evolve-role crewmate --evolve-every 5 -- \
-  --no-parallel --verbose --model gpt-6-luna ...（④ と同じ） --meeting brain --floor free --realtime \
-  --crew-tasks 5 --mission-ticks 1200 --kill-cooldown 1800 --max-ticks 40000 > batch_evo_crew.log 2>&1 &
+  --no-parallel --verbose --model gpt-6-luna ...（⑥ と同じ） --meeting brain --floor free --realtime \
+  --crew-tasks 5 --mission-ticks 1200 --kill-cooldown 1800 --max-ticks 40000
 ```
 
 - 流れ：5 試合を版 0 で回す → その 5 試合の記録（結果・正解の役職とキル・会議の発言と投票・投票の結果）を会議サーバーの
   `/coach` に渡す → コーチが 6 項目を書き直して版 1 にする → 次の 5 試合は版 1 … をくり返す。
+  書き直した 6 項目と理由は、ウィンドウ 1（会議サーバー）と `batch.log` に出る。
 - 版 0 は `brain/core.py` の初期の6項目。tips は `batch/evo_crew/tips/crewmate.json` に版ごとに残る（変えた理由つき）。
   `brain/tips` の版から始めたいときは、そのファイルを `batch/evo_crew/tips/` に先にコピーしておく。
 - クルーの tips（`--brain-crew-style tips` と置き場所）は run_batch.py が付けるので、`--` の後ろに書かない。
@@ -193,15 +266,100 @@ cd /root/MineLand && python -m mineland.aria.evolve batch/evo_crew
 
 ```bash
 cd /root/MineLand && python scripts/run_batch.py --name eval_v0 --condition parity --games 30 --seed-base 9000 -- \
-  ...（④ と同じ） --brain-crew-style tips --brain-tips-dir /root/MineLand/batch/evo_crew/tips --brain-tips-version 0
+  ...（⑥ と同じ） --brain-crew-style tips --brain-tips-dir /root/MineLand/batch/evo_crew/tips --brain-tips-version 0
+```
+
+```bash
 cd /root/MineLand && python scripts/run_batch.py --name eval_v8 --condition parity --games 30 --seed-base 9000 -- \
-  ...（④ と同じ） --brain-crew-style tips --brain-tips-dir /root/MineLand/batch/evo_crew/tips --brain-tips-version 8
+  ...（⑥ と同じ） --brain-crew-style tips --brain-tips-dir /root/MineLand/batch/evo_crew/tips --brain-tips-version 8
+```
+
+```bash
 cd /root/MineLand && python -m mineland.aria.batch batch/eval_v0 batch/eval_v8
 ```
 
-評価は版が決まっているので、コンテナを分けて並べてよい（`--start` で番号を分ける）。
+評価は版が決まっているので、コンテナを分けて並べてよい（⑦。`--start` で番号を分ける）。
+別のコンテナで評価するときは、`batch/evo_crew/tips` をそのコンテナにもコピーしておく
+（VM で `docker cp mineamongus2:/root/MineLand/batch/evo_crew/tips /tmp/tips && docker exec mineamongus3 mkdir -p /root/MineLand/batch/evo_crew && docker cp /tmp/tips mineamongus3:/root/MineLand/batch/evo_crew/tips`）。
 
-## メモ：PowerShell からコンテナにコマンドを送るとき
+## 付録 A：VM を一から作り直すとき（済んでいる作業の記録）
+
+1. Proxmox で Ubuntu 24.04 の VM を作り、Docker を入れる（途中で `dpkg was interrupted` と出たら
+   `sudo dpkg --configure -a` → `sudo apt -f install` のあと、入れ直す）。
+2. イメージを運ぶ。**tar にして置いたり、どこかに上げたりしない**（イメージに API キーが入っている）。
+   元の PC から SSH で流し込む（元の PC の PowerShell で）。
+
+   ```powershell
+   docker save mineamongus:snap | ssh nayuta@<VM の IP> docker load
+   ```
+
+3. VM でコンテナを作る（VM の中で打つ。Windows で打つと名前がぶつかる）。
+
+   ```bash
+   docker run -dit --name mineamongus2 --restart unless-stopped -p 25565:25565 mineamongus:snap
+   ```
+
+4. リポジトリを clone する。GitHub のリポジトリの Settings → Deploy keys に VM の公開鍵（`~/.ssh/github_mineamongus.pub`）を
+   登録し、`~/.ssh/config` に次を書いておく（`chmod 600 ~/.ssh/config ~/.ssh/github_mineamongus`）。
+
+   ```
+   Host github.com
+     HostName github.com
+     User git
+     IdentityFile ~/.ssh/github_mineamongus
+     IdentitiesOnly yes
+   ```
+
+   ```bash
+   cd ~ && git clone git@github.com:naYuta2/mineamongus-thesis.git && cd mineamongus-thesis && git checkout claude/gracious-edison-xauiq1
+   ```
+
+5. ① の `git pull && bash scripts/deploy.sh` が通れば準備完了。
+
+コンテナの設定を人に見せるときは、環境変数（`Env`。API キーが入る）を除いて出す。
+
+```bash
+docker inspect mineamongus2 --format '{{json .Config.Entrypoint}} | {{json .Config.Cmd}} | {{json .HostConfig.PortBindings}}'
+```
+
+## 付録 B：Windows の Docker で回すとき（以前の手順）
+
+PowerShell で、リポジトリのフォルダから。最新にする。
+
+```powershell
+git pull origin claude/gracious-edison-xauiq1
+```
+
+コンテナにファイルを入れる（`scripts/deploy.sh` の `FILES` と同じ一覧）。
+
+```powershell
+foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+```
+
+入ったかを確かめる（`3` と出れば OK）。
+
+```powershell
+docker exec mineamongus2 bash -c 'grep -c -e js_watch.install -e crew_watch.install -e mission_progress.install /root/MineLand/scripts/amongus_2_imposter_6_crewmates_Aria.py'
+```
+
+③ ④ ⑥ は PowerShell を 2 つ開き、それぞれ `docker exec -it mineamongus2 bash` で入って同じように行う
+（tmux がないので、バッチを裏で回すなら `nohup … > batch_parity_A.log 2>&1 &` を付ける）。
+
+一番新しい試合のログを取るとき（PowerShell、コンテナの外で 3 行を順に）。
+
+```powershell
+Remove-Item -Recurse -Force .\last_game, .\last_game.zip -ErrorAction SilentlyContinue
+```
+
+```powershell
+$d = (docker exec mineamongus2 bash -c 'ls -td /root/MineLand/logs/*/*/*/ | head -1').Trim(); docker cp "mineamongus2:$($d)." .\last_game
+```
+
+```powershell
+Compress-Archive -Path .\last_game\* -DestinationPath .\last_game.zip -Force
+```
+
+PowerShell からコンテナにコマンドを送るときの注意：
 
 - `docker exec mineamongus2 bash -c '...'` の `...` の中には二重引用符（`"`）を入れない。
 - `docker cp` は `foreach ($f in @(...)) { docker cp $f "mineamongus2:/root/MineLand/$f" }` の形で書く。
