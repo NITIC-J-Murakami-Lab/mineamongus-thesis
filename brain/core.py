@@ -518,6 +518,32 @@ def make_revise_tips(role: str, book: TurnBook, names: list[str]):
     return t
 
 
+# 本番の試合（MineLand）の数試合ぶんの記録から tips を書き直す（会議サーバーの /coach。run_batch.py --evolve-role）
+COACH_GAMES_PROMPT = (
+    "あなたは Among Us の{team}のコーチ。{team}のプレイヤーには、会議の前に次の「{head}」を渡している（今の版: {version}）。\n"
+    "{tips}\n\n"
+    "下に、この心得で戦った直近 {n_games} 試合の記録がある（試合ごとに、結果・正解の役職とキル・会議の発言と投票・投票の結果）。"
+    "これを読んで、次の試合で{team}がもっと勝てるように、この{n}項目を書き直して、revise_tips ツールで1回だけ提出して。\n"
+    "決まり：\n"
+    "・ちょうど{n}項目。各項目は1〜2文で、{maxc}字まで。番号は付けない。\n"
+    "・次の試合では人も役職も筋書きも変わる。プレイヤーの名前や、今回の筋書きだけで通じる事実（誰が犯人だったか等）は書かない。"
+    "どの試合でも使える、一般的な考え方や手順だけを書く。\n"
+    "・1試合だけの出来事に引きずられず、複数の試合でくり返し起きた成功と失敗を重く見る。\n"
+    "・うまくいった項目は残し、負けや誤った投票につながった考え方を正す項目に置き換える。全部を変える必要はない。\n"
+    "・会議で話せるのは、そのプレイヤーが自分で見たことと会議の発言だけ。正解の時系列はコーチのあなたにしか見えない。"
+    "プレイヤーが会議の場で実際にできる行動として書く。\n"
+    "・changes には、記録のどの傾向を見て、どの項目をなぜ変えたか（変えなかった項目は、変えなかった理由）を書く。"
+)
+
+
+def coach_games_prompt(role: str, tips: list[str], version: int, digest: str, n_games: int) -> str:
+    team = ROLE_JA.get(role, role)
+    head = COACH_GAMES_PROMPT.format(team=team, head=TIPS_HEAD[role].rstrip("："), version=version, n_games=n_games,
+                                     n=N_TIPS, maxc=TIP_MAX_CHARS,
+                                     tips="\n".join(f"{i}. {t}" for i, t in enumerate(tips, 1)))
+    return head + "\n\n" + digest
+
+
 # ──────────────────────────────────────────────
 # 挙手制の会議（決まった発言順のかわりに、話したい人が手を挙げる）
 #   1. 誰かが話すたびに、ほかの生存者が「今どれくらい話したいか」（0〜10）を出す（ツールなしの短い呼び出し）

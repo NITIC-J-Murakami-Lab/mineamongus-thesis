@@ -12,6 +12,7 @@ FILES=(
   mineland/aria/room_memory.py mineland/aria/fake_task.py mineland/aria/brain_meeting.py
   mineland/aria/meeting_log.py mineland/aria/datapack_fixes.py mineland/aria/surveillance_fix.py
   mineland/aria/kill_site.py mineland/aria/patrol.py mineland/aria/hunt.py mineland/aria/batch.py mineland/aria/shutdown.py
+  mineland/aria/evolve.py brain/core.py brain/meeting_server.py
   mineland/aria/recorder/store.py mineland/aria/recorder/imposter_stats.py mineland/aria/recorder/README.md
   mineland/sim/mineflayer/observation_utils.js
   scripts/amongus_2_imposter_6_crewmates_Aria.py scripts/run_batch.py
@@ -32,3 +33,4 @@ for c in "${CONTAINERS[@]}"; do
   done
   if [ $bad -eq 0 ]; then echo "[$c] ${#FILES[@]} 個入った（$(git rev-parse --short HEAD)）"; else exit 1; fi
 done
+echo "brain/ を入れ替えたので、会議サーバーを立て直す（ターミナル 1 で Ctrl+C して、もう一度起動する）"

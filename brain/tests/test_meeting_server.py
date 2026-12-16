@@ -388,3 +388,50 @@ def test_free_mode_prompt_and_no_nominate(game, monkeypatch):
     run_free(client, ALIVE, polls=60)
     t = turns(root, "Steve")[0]
     assert "自由に話せる議論の途中" in t["prompt"] and t["nominated"] == ""
+
+
+# ── tips の書き直し（/coach）と版の固定（options.tips_version） ──
+def test_coach_writes_new_version(tmp_path):
+    meeting_server.GAMES.clear()
+    client = TestClient(meeting_server.app)
+    tips_dir = tmp_path / "tips"
+    digest = "## game_001\n結果：インポスターの勝ち\n| 1 | 310 | 発言 | James | Steve が怪しい |"
+    r = client.post("/coach", json={"role": "crewmate", "tips_dir": str(tips_dir), "digest": digest, "n_games": 1,
+                                    "names": ["James", "Steve"], "run_info": {"batch": "t", "after_game": 1}})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["ok"] and (d["from_version"], d["to_version"]) == (0, 1)
+    assert d["tips"] == [f"偽物の教訓{i}（crewmate）" for i in range(1, 7)]
+    hist = json.loads((tips_dir / "crewmate.json").read_text(encoding="utf-8"))["history"]
+    assert [h["version"] for h in hist] == [0, 1] and hist[1]["based_on"] == 0
+    assert hist[1]["run"]["after_game"] == 1 and hist[1]["run"]["n_games"] == 1
+    assert not (tips_dir / "imposter.json").exists()
+    turn = json.loads((tips_dir / "coach" / "crewmate_v0" / "turn.json").read_text(encoding="utf-8"))
+    assert digest in turn["prompt"] and "今の版: 0" in turn["prompt"]
+    results = [s["result"] for s in turn["steps"] if s.get("tool") == "revise_tips"]
+    assert "プレイヤーの名前（James）" in results[0] and "記録した" in results[1]   # 名前入りの書き直しは拒否された
+    # 2回目は版 1 から
+    r = client.post("/coach", json={"role": "crewmate", "tips_dir": str(tips_dir), "digest": digest, "names": ["James"]})
+    assert (r.json()["from_version"], r.json()["to_version"]) == (1, 2)
+
+
+def test_game_uses_fixed_tips_version(tmp_path):
+    meeting_server.GAMES.clear()
+    client = TestClient(meeting_server.app)
+    tips_dir = tmp_path / "tips"
+    for _ in range(2):
+        client.post("/coach", json={"role": "crewmate", "tips_dir": str(tips_dir), "digest": "x", "names": []})
+    root = tmp_path / "history"
+    for n, _ in PLAYERS:
+        (root / "agents" / n).mkdir(parents=True)
+        (root / "agents" / n / "history.md").write_text("tick 1: はじまり\n", encoding="utf-8")
+    for run_id, ver, want in (("latest", None, 2), ("fixed", 0, 0)):
+        r = client.post("/game/start", json={"run_id": run_id, "history_root": str(root),
+                                             "players": [{"name": n, "role": r} for n, r in PLAYERS],
+                                             "options": {"crew_style": "tips", "tips_dir": str(tips_dir),
+                                                         "tips_version": ver}})
+        assert r.status_code == 200
+        g = meeting_server.GAMES[run_id]
+        assert g.tips_versions["crewmate"] == want
+    assert "偽物の教訓1" in meeting_server.GAMES["latest"].tips_text["crewmate"]
+    assert "偽物の教訓1" not in meeting_server.GAMES["fixed"].tips_text["crewmate"]

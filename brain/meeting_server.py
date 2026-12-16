@@ -28,6 +28,8 @@
                           作っている間にほかの人の発言が free_stale 件以上来たら、その発言は捨てて、もう一度考える。
                           時間は試合の tick で数える。判断の記録は system/brain/free.jsonl
     POST /meeting/result  投票の結果などを会議の記録に書き足す
+    POST /coach           数試合ぶんの記録（要約の文章）を読ませて、tips_dir の tips を書き直し、新しい版として保存する
+                          （run_batch.py --evolve-role。モデルは省略すると、最後に /game/start した試合のもの）
     GET  /health
 
 1試合の中で会議が何回あっても、各エージェントの会話の記憶（keep_history）と信頼度は持ち越す。
@@ -98,6 +100,7 @@ class GameOptions(BaseModel):
     retries: int = 3              # 429・混雑のとき、ターンを最初からやり直す回数
     max_wait: float = 60.0        # 429 の待ち時間がこれ（秒）を超えたらあきらめる（会議は実際の時間で進むため）
     tips_dir: Optional[str] = None
+    tips_version: Optional[int] = None   # tips_dir の何番の版を使うか（省略すると最新。評価で版を固定するとき）
     # 挙手制（core.FloorRules）。floor = "order" なら試合側が決めた順番で話す（以前の動き）
     floor: Literal["order", "bid", "free"] = "order"
     floor_nominate_bonus: float = 3.0
@@ -204,6 +207,29 @@ class FreeResponse(BaseModel):
     thinking: list[str] = Field(default_factory=list)       # 考え中の人
 
 
+class CoachRequest(BaseModel):
+    role: Literal["crewmate", "imposter"]
+    tips_dir: str                     # この版の履歴（<役職>.json）を読み書きする
+    digest: str                       # 数試合ぶんの記録（mineland/aria/evolve.py の digest）
+    n_games: int = 1
+    names: list[str] = Field(default_factory=list)   # tips に入れてはいけないプレイヤーの名前
+    run_info: dict = Field(default_factory=dict)     # 版の履歴に残す情報（バッチの名前・どの試合から作ったか）
+    model: Optional[ModelSpec] = None
+    max_steps: int = 12
+    retries: int = 3
+
+
+class CoachResponse(BaseModel):
+    ok: bool
+    from_version: int
+    to_version: Optional[int] = None
+    tips: list[str] = Field(default_factory=list)
+    changes: str = ""
+    elapsed_sec: float = 0.0
+    calls: int = 0
+    error: Optional[str] = None
+
+
 class ResultRequest(BaseModel):
     run_id: str
     meeting: Optional[int] = None
@@ -278,7 +304,7 @@ class Game:
         self.trust_lock = threading.Lock()
         self.trust_started: set = set()      # 会議の始めの信頼度を聞き終えた会議の番号
         tips_dir = Path(self.opts.tips_dir) if self.opts.tips_dir else Path(__file__).resolve().parent / "tips"
-        tips, _ = core.load_tips_file(tips_dir, None)
+        tips, self.tips_versions = core.load_tips_file(tips_dir, self.opts.tips_version)
         self.tips_text = {r: core.render_tips(r, tips[r]) for r in tips}
         (self.root / "system" / "brain").mkdir(parents=True, exist_ok=True)
         for n in self.players:
@@ -356,6 +382,8 @@ class Game:
 
 GAMES: dict[str, Game] = {}
 _GAMES_LOCK = threading.Lock()
+LAST_MODEL: Optional[ModelSpec] = None   # 最後に /game/start した試合のモデル（/coach でモデルを省略したとき使う）
+_COACH_LOCK = threading.Lock()           # 同じ tips_dir を2人で同時に書き直さないように
 
 
 def get_game(st: MeetingState) -> Game:
@@ -618,8 +646,15 @@ def game_start(req: StartRequest) -> dict:
     g = Game(req)
     with _GAMES_LOCK:
         GAMES[req.run_id] = g
+    global LAST_MODEL
+    if req.model is not None:
+        LAST_MODEL = req.model
     print(f"[試合開始] {req.run_id}：{', '.join(f'{p.name}（{p.role}）' for p in req.players)} ／ "
           f"モデル {'偽物' if FAKE else (g.model.name or '指定なし')} ／ 記録 {g.root}", flush=True)
+    styled = [r for r, st in (("crewmate", g.opts.crew_style), ("imposter", g.opts.imposter_style)) if st == "tips"]
+    if styled:
+        print(f"[試合開始] tips：{'・'.join(f'{r} 版 {g.tips_versions[r]}' for r in styled)}"
+              f"（{g.opts.tips_dir or 'brain/tips'}）", flush=True)
     return {"ok": True, "run_id": req.run_id, "players": g.players}
 
 
@@ -929,6 +964,72 @@ def meeting_result(req: ResultRequest) -> dict:
     return {"ok": True}
 
 
+@app.post("/coach", response_model=CoachResponse)
+def coach(req: CoachRequest) -> CoachResponse:
+    """数試合ぶんの記録から、tips_dir の req.role の tips を書き直す。書き直しを提出しなければ版は変えない（ok=False）"""
+    tips_dir = Path(req.tips_dir).resolve()
+    with _COACH_LOCK:
+        tips, versions = core.load_tips_file(tips_dir, None)
+        cur, ver = tips[req.role], versions[req.role]
+        prompt = core.coach_games_prompt(req.role, cur, ver, req.digest, req.n_games)
+        work = tips_dir / "coach" / f"{req.role}_v{ver}"   # コーチのエージェントの "/"（読ませるファイルは置かない）
+        work.mkdir(parents=True, exist_ok=True)
+        spec = req.model or LAST_MODEL
+        if not FAKE and (spec is None or not spec.name):
+            raise HTTPException(400, "コーチのモデルが決まらない（まだ試合が /game/start していないので、model を渡す）")
+        book = core.TurnBook()
+        tools = [core.make_revise_tips(req.role, book, req.names)]
+        team = core.ROLE_JA[req.role]
+        t0 = time.time()
+        result, error, timer = None, None, core.TurnTimer()
+        for attempt in range(1, req.retries + 2):
+            book.revised.pop(req.role, None)
+            model = (FakeCoachModel(role=req.role) if FAKE else
+                     core.make_real_model(spec.provider, spec.name, spec.effort, base_url=spec.base_url,
+                                          temperature=spec.temperature, extra_body=spec.extra_body))
+            agent = core.build_agent(model=model, tools=tools, system_prompt=f"あなたは Among Us の{team}のコーチ。",
+                                     root=work, middleware=[core.make_end_turn(lambda: req.role in book.revised,
+                                                                               f"coach_{req.role}")])
+            timer = core.TurnTimer()
+            try:
+                result = agent.invoke({"messages": [{"role": "user", "content": prompt}]},
+                                      config={"recursion_limit": req.max_steps, "callbacks": [timer]})
+                break
+            except Exception as e:  # noqa: BLE001
+                if core.is_recursion(e):
+                    error = "手数切れ"
+                    break
+                if not (core.is_rate_limit(e) or core.is_overloaded(e)) or attempt > req.retries:
+                    error = f"{type(e).__name__}: {str(e)[:200]}"
+                    break
+                wait = core.wait_seconds(e)
+                time.sleep(min(wait if wait is not None else 10 * attempt, 120) + 1)
+        msgs = result["messages"] if result else []
+        rev = book.revised.get(req.role)
+        new_ver = None
+        if rev:
+            info = dict(req.run_info, time=time.strftime("%Y-%m-%d %H:%M"), n_games=req.n_games,
+                        model=None if FAKE else spec.name)
+            new_ver = core.save_tips(tips_dir, req.role, rev["tips"], rev["changes"], info, based_on=ver)
+        elif error is None:
+            error = "書き直しを提出しなかった"
+        elapsed = time.time() - t0
+        rec = dict(time=time.strftime("%Y-%m-%d %H:%M:%S"), role=req.role, from_version=ver, to_version=new_ver,
+                   run_info=req.run_info, prompt=prompt, steps=[_step(x) for x in msgs], revised=rev, error=error,
+                   elapsed_sec=round(elapsed, 2), calls=timer.calls)
+        (work / "turn.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    if rev:
+        print(f"[コーチ] {team}の tips：版 {ver} → 版 {new_ver}（{req.n_games} 試合から、{elapsed:.0f} 秒）", flush=True)
+        for i, t in enumerate(rev["tips"], 1):
+            print(f"  {i}. {t}", flush=True)
+        print(f"  変更の理由：{rev['changes']}", flush=True)
+    else:
+        print(f"[コーチ] {team}の tips は変えなかった（{error}）", flush=True)
+    return CoachResponse(ok=bool(rev), from_version=ver, to_version=new_ver, tips=rev["tips"] if rev else cur,
+                         changes=rev["changes"] if rev else "", elapsed_sec=round(elapsed, 2),
+                         calls=len(timer.calls), error=None if rev else error)
+
+
 # ──────────────────────────────────────────────
 # 偽物のモデル（API なしで流れを確かめる用）
 # ──────────────────────────────────────────────
@@ -975,6 +1076,33 @@ class FakeBrainModel(BaseChatModel):
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content="おわり"))])
         name, args = script[k]
         msg = AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"{self.owner}_{k}", "type": "tool_call"}])
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+
+class FakeCoachModel(BaseChatModel):
+    """コーチ：拒否される書き直し（名前入り、名前が記録になければ5項目）を出したあと、正しい6項目を出す"""
+    role: str = "crewmate"
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake-coach"
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        k = sum(1 for m in messages if isinstance(m, AIMessage))
+        last = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
+        names = [n for n in ("James", "Steve", "Jason", "Olivia", "Noah", "Michael", "Martin", "Ethan")
+                 if last is not None and n in _text_of(last.content)]
+        bad = ([f"{names[0]} を疑う（偽物）"] if names else []) + [f"偽物の教訓{i}" for i in range(2, 7)]  # 名前入りか5項目
+        good = [f"偽物の教訓{i}（{self.role}）" for i in range(1, 7)]
+        script = [("revise_tips", {"tips": bad, "changes": "名前入りか5項目（拒否されるはず）"}),
+                  ("revise_tips", {"tips": good, "changes": "偽物の書き直し"})]
+        if k >= len(script):
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="おわり"))])
+        name, args = script[k]
+        msg = AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"coach_{k}", "type": "tool_call"}])
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 

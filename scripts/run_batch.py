@@ -15,6 +15,20 @@
   - 結果を書いたあと --grace-sec 秒（既定 120）たっても試合のプロセスが残っていたら、止めて次へ進む
   - 試合が続けて --max-fail 回うまくいかなかったら止まる（API キーが切れたまま空回りしないように）
   - --meeting brain のときは、試合の前に会議サーバー（/health）が応えるかを確かめる
+
+tips を書き直しながら回す（--evolve-role。--meeting brain のときだけ）:
+    python scripts/run_batch.py --name evo_crew --condition parity --games 40 --evolve-role crewmate --evolve-every 5 \
+        -- <いつもの試合のオプション（--meeting brain を含む）>
+  - その役職の会議のプロンプトに tips（6項目）を入れ（--brain-crew-style tips など）、tips は batch/<名前>/tips/ に置く
+    （--tips-dir で変えられる。空なら版 0 ＝ brain/core.py の初期の6項目から始める）。もう一方の役職は -- の後ろの指定のまま
+  - 試合の番号が --evolve-every の倍数の試合が終わるたびに、その区切り（例：6〜10 番）の試合の記録を会議サーバーの
+    /coach に渡し、tips を書き直して次の版にする。次の試合からは新しい版を使う
+  - 各試合がどの版で戦ったかは game_<番号>/tips_used.json と results の tips_version に残る。書き直しの記録は evolve_log.jsonl
+  - 前の版で止まっても、同じコマンドで続きから回せる（済んだ書き直しはやり直さない）
+  - 試合の順に版が進むので、コンテナを分けて並べて回すことはできない
+  - 版ごとの成績：python -m mineland.aria.evolve batch/<名前>
+  - 書き直した版を固定して比べる（評価）ときは、--evolve-role を付けずに、-- の後ろへ
+    --brain-crew-style tips --brain-tips-dir <tips の場所> --brain-tips-version <版> を付ける（tips_version に残る）
 """
 
 from __future__ import annotations
@@ -32,10 +46,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from mineland.aria import batch  # noqa: E402
+from mineland.aria import batch, evolve  # noqa: E402
 
 GAME_SCRIPT = ROOT / "scripts" / "amongus_2_imposter_6_crewmates_Aria.py"
 RESERVED = ("--condition", "--role-seed", "--task-seed", "--agent-save-root", "--fixed-roles")
+EVOLVE_RESERVED = ("--brain-tips-dir", "--brain-tips-version", "--brain-crew-style", "--brain-imposter-style")
+STYLE_FLAG = {"crewmate": "--brain-crew-style", "imposter": "--brain-imposter-style"}
 
 
 def parse(argv):
@@ -56,11 +72,105 @@ def parse(argv):
                     help="結果（result.json）が出てから、試合のプロセスが終わるのを待つ秒数。超えたら止める")
     ap.add_argument("--max-fail", type=int, default=3, help="続けてこの回数うまくいかなかったら止める")
     ap.add_argument("--rest-sec", type=float, default=10.0, help="試合と試合の間に待つ秒数")
+    ap.add_argument("--evolve-role", choices=["crewmate", "imposter"], default=None,
+                    help="この役職の会議の tips を、試合を重ねながら書き直していく（--meeting brain のとき）")
+    ap.add_argument("--evolve-every", type=int, default=5, help="何試合ごとに tips を書き直すか")
+    ap.add_argument("--tips-dir", type=str, default=None, help="書き直していく tips の置き場所（既定 batch/<名前>/tips）")
+    ap.add_argument("--coach-timeout", type=float, default=900.0, help="tips の書き直し（/coach）を待つ秒数")
     a = ap.parse_args(mine)
     for r in RESERVED:
         if any(x == r or x.startswith(r + "=") for x in rest):
             ap.error(f"{r} は run_batch.py が付けるので、-- の後ろに書かない")
+    if a.evolve_role:
+        if a.evolve_every < 1:
+            ap.error("--evolve-every は 1 以上")
+        if brain_url(rest) is None:
+            ap.error("--evolve-role は --meeting brain のときだけ使える（-- の後ろに --meeting brain を付ける）")
+        bad = [r for r in EVOLVE_RESERVED if r != STYLE_FLAG[_other(a.evolve_role)]
+               and any(x == r or x.startswith(r + "=") for x in rest)]
+        if bad:
+            ap.error(f"{'・'.join(bad)} は --evolve-role のとき run_batch.py が付けるので、-- の後ろに書かない")
     return a, rest
+
+
+def _other(role):
+    return "imposter" if role == "crewmate" else "crewmate"
+
+
+def _flag_value(rest, flag):
+    for k, x in enumerate(rest):
+        if x == flag and k + 1 < len(rest):
+            return rest[k + 1]
+        if x.startswith(flag + "="):
+            return x.split("=", 1)[1]
+    return None
+
+
+def game_tips_args(a, tips_dir):
+    """--evolve-role のとき、試合のスクリプトに足すオプション"""
+    if not a.evolve_role:
+        return []
+    return [STYLE_FLAG[a.evolve_role], "tips", "--brain-tips-dir", str(tips_dir)]
+
+
+def tips_version_for(a, rest, tips_dir):
+    """この試合の tips の版（書き直していくときは今の版、-- の後ろで版を固定したときはその版。どちらでもなければ None）"""
+    if a.evolve_role:
+        return evolve.current_version(tips_dir, a.evolve_role)
+    v = _flag_value(rest, "--brain-tips-version")
+    return int(v) if v is not None else None
+
+
+def post_json(url, body, timeout):
+    req = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def evolve_done(out, after_game):
+    return any(d.get("after_game") == after_game and d.get("ok") for d in batch._jsonl(out / "evolve_log.jsonl"))
+
+
+def maybe_evolve(a, out, runlog, url, tips_dir, i):
+    """game_<i> が区切り（--evolve-every の倍数）なら、その区切りの試合の記録から tips を書き直す"""
+    if not a.evolve_role or i % a.evolve_every != 0 or evolve_done(out, i):
+        return
+    role, ver = a.evolve_role, evolve.current_version(tips_dir, a.evolve_role)
+    games = []
+    for j in range(i - a.evolve_every + 1, i + 1):
+        g = out / f"game_{j:03d}"
+        used = batch._json(g / "tips_used.json") or {}
+        if not (g / "history" / "system" / "result.json").exists() or used.get("version") != ver:
+            continue
+        if batch.game_row(g)["status"] in ("ok", "timeout"):
+            games.append(g)
+    if not games:
+        log(f"tips の書き直し：game_{i - a.evolve_every + 1:03d}〜{i:03d} に版 {ver} で終わった試合がないので、書き直さない",
+            runlog)
+        return
+    names = evolve.player_names(games)
+    body = dict(role=role, tips_dir=str(tips_dir), digest=evolve.digest(games), n_games=len(games), names=names,
+                run_info=dict(batch=a.name, after_game=i, games=[g.name for g in games]))
+    log(f"tips の書き直し（{role}・版 {ver}）：{len(games)} 試合（{games[0].name}〜{games[-1].name}）の記録を渡す", runlog)
+    t0 = time.time()
+    rec = dict(after_game=i, role=role, from_version=ver, games=[g.name for g in games], time=f"{datetime.now():%F %T}")
+    try:
+        res = post_json(url.rstrip("/") + "/coach", body, a.coach_timeout)
+    except Exception as e:  # noqa: BLE001  書き直せなくても試合は続ける（同じ版のまま）
+        rec.update(ok=False, error=f"{type(e).__name__}: {str(e)[:200]}")
+        log(f"tips の書き直しに失敗した（{rec['error']}）。版 {ver} のまま続ける", runlog)
+    else:
+        rec.update(ok=bool(res.get("ok")), to_version=res.get("to_version"), changes=res.get("changes"),
+                   tips=res.get("tips"), error=res.get("error"), sec=round(time.time() - t0, 1))
+        if rec["ok"]:
+            log(f"tips を書き直した：版 {ver} → 版 {res.get('to_version')}（{rec['sec']:g} 秒）\n"
+                + "\n".join(f"  {k}. {t}" for k, t in enumerate(res.get("tips") or [], 1))
+                + f"\n  変えた理由：{res.get('changes')}", runlog)
+        else:
+            log(f"tips は変わらなかった（{res.get('error')}）。版 {ver} のまま続ける", runlog)
+    with open(out / "evolve_log.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
 def brain_url(rest):
@@ -128,7 +238,7 @@ def log(msg, path):
         f.write(line + "\n")
 
 
-def run_games(a, rest, out, runlog, url):
+def run_games(a, rest, out, runlog, url, tips_dir=None):
     """試合を順に回す。Ctrl+C（KeyboardInterrupt）は、回している試合を止めてから上に投げる"""
     fails = 0
     for i in range(a.start, a.start + a.games):
@@ -138,6 +248,7 @@ def run_games(a, rest, out, runlog, url):
         gdir = out / f"game_{i:03d}"
         if (gdir / "history" / "system" / "result.json").exists():
             log(f"game_{i:03d} は終わっているので飛ばす", runlog)
+            maybe_evolve(a, out, runlog, url, tips_dir, i)   # 試合のあと書き直す前に止まっていたら、ここで書き直す
             continue
         if gdir.exists():
             gdir.rename(gdir.with_name(f"{gdir.name}.failed-{datetime.now():%Y%m%d-%H%M%S}"))
@@ -145,10 +256,17 @@ def run_games(a, rest, out, runlog, url):
             log(f"会議サーバー（{url}）が応えないので止める", runlog)
             break
         seed = a.seed_base + i
-        cmd = [sys.executable, str(GAME_SCRIPT), *rest, "--condition", a.condition,
+        cmd = [sys.executable, str(GAME_SCRIPT), *rest, *game_tips_args(a, tips_dir), "--condition", a.condition,
                "--role-seed", str(seed), "--task-seed", str(seed), "--agent-save-root", str(gdir)]
         gdir.mkdir(parents=True)
-        log(f"game_{i:03d} を始める（seed {seed}）", runlog)
+        tv = tips_version_for(a, rest, tips_dir)
+        if tv is not None:
+            used = dict(version=tv, role=a.evolve_role, evolving=bool(a.evolve_role),
+                        tips_dir=str(tips_dir) if a.evolve_role else _flag_value(rest, "--brain-tips-dir"))
+            if a.evolve_role:
+                used["tips"] = (evolve.read_tips(tips_dir, a.evolve_role) or {}).get("tips")
+            (gdir / "tips_used.json").write_text(json.dumps(used, ensure_ascii=False, indent=1), encoding="utf-8")
+        log(f"game_{i:03d} を始める（seed {seed}" + (f"・tips 版 {tv}" if tv is not None else "") + "）", runlog)
         t0 = time.time()
         with open(gdir / "runner_stdout.log", "w", encoding="utf-8") as so:
             proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=so, stderr=subprocess.STDOUT, start_new_session=True)
@@ -175,6 +293,7 @@ def run_games(a, rest, out, runlog, url):
         if fails >= a.max_fail:
             log(f"{fails} 試合続けてうまくいかなかったので止める（game_{i:03d}/runner_stdout.log を見る）", runlog)
             break
+        maybe_evolve(a, out, runlog, url, tips_dir, i)
         time.sleep(a.rest_sec)
 
 
@@ -188,15 +307,26 @@ def main(argv=None):
                                                    "seed_base": a.seed_base, "game_args": rest},
                                                   ensure_ascii=False, indent=1), encoding="utf-8")
     log(f"{a.name}：{a.condition} を {a.games} 試合（{a.start}〜{a.start + a.games - 1} 番、seed {a.seed_base}+番号）", runlog)
+    tips_dir = None
+    if a.evolve_role:
+        tips_dir = Path(a.tips_dir).resolve() if a.tips_dir else out / "tips"
+        tips_dir.mkdir(parents=True, exist_ok=True)
+        (out / "evolve.json").write_text(json.dumps({"role": a.evolve_role, "every": a.evolve_every,
+                                                     "tips_dir": str(tips_dir)}, ensure_ascii=False, indent=1),
+                                         encoding="utf-8")
+        log(f"{a.evolve_role} の tips を {a.evolve_every} 試合ごとに書き直す（今の版 "
+            f"{evolve.current_version(tips_dir, a.evolve_role)}、{tips_dir}）", runlog)
     old_term = signal.signal(signal.SIGTERM, _raise_interrupt)   # kill でも Ctrl+C と同じに止める
     try:
-        run_games(a, rest, out, runlog, url)
+        run_games(a, rest, out, runlog, url, tips_dir)
     except KeyboardInterrupt:
         log("Ctrl+C か kill で止めた", runlog)
     finally:
         signal.signal(signal.SIGTERM, old_term)
     rows = [batch.game_row(g) for g in batch.find_games([str(out)])]
     summary = batch.summarize(rows)
+    if a.evolve_role:
+        summary += "\n\n" + evolve.report(out, a.evolve_role)
     (out / "summary.md").write_text(summary + "\n", encoding="utf-8")
     log("おわり\n" + summary, runlog)
 

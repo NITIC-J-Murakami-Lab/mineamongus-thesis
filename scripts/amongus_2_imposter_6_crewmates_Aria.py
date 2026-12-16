@@ -16,6 +16,7 @@ Usage:
     --meeting brain        会議・投票を会議サーバー（brain/meeting_server.py）に任せる（初期設定は aria＝公式のまま）
     --brain-url            会議サーバーの場所（初期設定 http://127.0.0.1:8765）
     --brain-crew-style / --brain-imposter-style   会議サーバーの tips の有無（minimal / tips）
+    --brain-tips-dir / --brain-tips-version       tips の置き場所と版（省略すると brain/tips の最新）
     10 ステップごとの表示からルール説明の全文（task_info）を外した
     試合のループで例外が起きたら、終了する前に Traceback を表示する（os._exit で消えないように）
 
@@ -269,6 +270,11 @@ def parse_arguments():
                         help="会議サーバーのクルーのプロンプト（tips なら調査の進め方を足す）")
     parser.add_argument("--brain-imposter-style", choices=["minimal", "tips"], default="minimal",
                         help="会議サーバーのインポスターのプロンプト（tips なら嘘のつき方を足す）")
+    parser.add_argument("--brain-tips-dir", type=str, default=None,
+                        help="会議サーバーの tips の置き場所（<役職>.json。省略すると brain/tips）。"
+                             "run_batch.py --evolve-role で書き直していくときは run_batch.py が付ける")
+    parser.add_argument("--brain-tips-version", type=int, default=None,
+                        help="tips の何番の版を使うか（省略すると最新）。書き直した版を固定して比べるときに使う")
     parser.add_argument("--max-meeting-speaks", type=int, default=3,
                         help="Per-agent speak turns in meeting (default 3 for 7 players)")
     parser.add_argument("--floor", choices=["order", "bid", "free"], default="order",
@@ -916,6 +922,8 @@ if args.meeting == "brain" and not args.wander:
         agents[:active_agents], url=args.brain_url,
         run_id=os.path.basename(os.path.normpath(log_base_dir)), history_root=history_dir, recording_env=mland,
         options={"crew_style": args.brain_crew_style, "imposter_style": args.brain_imposter_style,
+                 "tips_dir": os.path.abspath(args.brain_tips_dir) if args.brain_tips_dir else None,
+                 "tips_version": args.brain_tips_version,
                  "floor": args.floor, "floor_max_total": args.floor_max_total,
                  "floor_max_per_player": args.floor_max_per_player, "floor_quiet": args.floor_quiet,
                  "floor_first_round": args.floor_first_round, "floor_last_call": args.floor_last_call,

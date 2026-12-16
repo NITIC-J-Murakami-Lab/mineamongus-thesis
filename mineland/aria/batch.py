@@ -200,6 +200,8 @@ def game_row(game_dir: Path) -> Dict[str, Any]:
         "report_fails": len(re.findall(r"\[Report\] \w+: .*(?:失敗|ではない|ない)", text)),
     }
     row.update(_explore(game_dir / "history"))
+    # 会議の tips の版（run_batch.py が書く tips_used.json。tips を使っていない試合は None）
+    row["tips_version"] = (_json(game_dir / "tips_used.json") or {}).get("version")
     return row
 
 
@@ -231,7 +233,8 @@ def _med(xs: Iterable[Any]) -> str:
 def summarize(rows: Sequence[Dict[str, Any]]) -> str:
     by: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
-        by.setdefault(str(r.get("condition")), []).append(r)
+        key = str(r.get("condition")) + (f"・tips 版 {r['tips_version']}" if r.get("tips_version") is not None else "")
+        by.setdefault(key, []).append(r)
     lines = ["| 条件 | 試合（使えた / 全部） | インポスターの勝率 | 追放のうちインポスター | クルーの票のうちインポスター | "
              "クルーの票のスキップ | 勝ち方（キル・時間切れ / タスク / 追放） | キル（中央値） | 長さ tick（中央値） | 自分で通報 |",
              "|---|---|---|---|---|---|---|---|---|---|"]
