@@ -809,6 +809,59 @@ def make_read_cache(owner: str, root: Path, get_cache: Callable[[], dict]):
 # ──────────────────────────────────────────────
 # 時間の計測（速さの改善 0）
 # ──────────────────────────────────────────────
+def token_usage(response) -> tuple:
+    """LLM の応答の（入力トークン, 出力トークン）。分からなければ None"""
+    try:
+        u = getattr(response.generations[0][0].message, "usage_metadata", None) or {}
+        if u:
+            return u.get("input_tokens"), u.get("output_tokens")
+    except Exception:
+        pass
+    try:
+        u = (response.llm_output or {}).get("token_usage") or {}
+        return u.get("prompt_tokens"), u.get("completion_tokens")
+    except Exception:
+        return None, None
+
+
+class UsageCounter:
+    """モデルごとの入力・出力トークンの合計（会議サーバーが試合ごとに数え、path に書く。mineland/aria/cost.py が読む）"""
+
+    def __init__(self, path: Optional[Path] = None):
+        self.path = path
+        self.usage: dict[str, dict] = {}
+        self._lock = threading.Lock()
+
+    def add(self, model: str, tin, tout) -> None:
+        with self._lock:
+            u = self.usage.setdefault(model or "unknown", {"input": 0, "output": 0, "calls": 0})
+            u["input"] += int(tin or 0)
+            u["output"] += int(tout or 0)
+            u["calls"] += 1
+            if self.path is not None:
+                try:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    self.path.write_text(json.dumps(self.usage, ensure_ascii=False, indent=1), encoding="utf-8")
+                except OSError:
+                    pass
+
+    def handler(self, model: str) -> "BaseCallbackHandler":
+        counter = self
+
+        class _H(BaseCallbackHandler):
+            def on_llm_end(self, response, **kwargs):
+                tin, tout = token_usage(response)
+                counter.add(model, tin, tout)
+
+        return _H()
+
+    def total(self) -> dict:
+        with self._lock:
+            return {"input": sum(u["input"] for u in self.usage.values()),
+                    "output": sum(u["output"] for u in self.usage.values()),
+                    "calls": sum(u["calls"] for u in self.usage.values())}
+
+
 class TurnTimer(BaseCallbackHandler):
     """LLM の呼び出しごとの所要時間と入力トークン数を測る"""
 
@@ -822,15 +875,10 @@ class TurnTimer(BaseCallbackHandler):
             self._start[run_id] = time.time()
 
     def on_llm_end(self, response, *, run_id, **kwargs):
-        tin = None
-        try:
-            u = getattr(response.generations[0][0].message, "usage_metadata", None) or {}
-            tin = u.get("input_tokens")
-        except Exception:
-            pass
+        tin, tout = token_usage(response)
         with self._lock:
             t = self._start.pop(run_id, None)
-            self.calls.append(dict(sec=round(time.time() - t, 2) if t else None, input_tokens=tin))
+            self.calls.append(dict(sec=round(time.time() - t, 2) if t else None, input_tokens=tin, output_tokens=tout))
 
     def on_llm_error(self, error, *, run_id, **kwargs):
         with self._lock:
@@ -886,8 +934,9 @@ def wait_seconds(e: Exception) -> float | None:
 # ──────────────────────────────────────────────
 def make_real_model(provider: str, model: Optional[str] = None, effort: Optional[str] = None,
                     base_url: Optional[str] = None, api_key: Optional[str] = None,
-                    temperature: Optional[float] = None, extra_body: Optional[dict] = None):
-    """本物のモデルを作る。
+                    temperature: Optional[float] = None, extra_body: Optional[dict] = None,
+                    callbacks: Optional[list] = None):
+    """本物のモデルを作る。callbacks はモデルの呼び出しごとに呼ばれる（トークンを数える UsageCounter.handler など）。
 
     provider:
       groq    Groq（GROQ_API_KEY）。初期のモデルは openai/gpt-oss-120b
@@ -904,6 +953,8 @@ def make_real_model(provider: str, model: Optional[str] = None, effort: Optional
                   max_retries=6, include_thoughts=True)  # include_thoughts: 考えの要約も受け取る
         if effort:
             kw["thinking_level"] = effort
+        if callbacks:
+            kw["callbacks"] = callbacks
         return ChatGoogleGenerativeAI(**kw)
     if provider == "openai":
         from langchain_openai import ChatOpenAI
@@ -922,6 +973,8 @@ def make_real_model(provider: str, model: Optional[str] = None, effort: Optional
             kw["reasoning_effort"] = effort
         if extra_body:  # 例：手元の Qwen で考える処理を切る {"chat_template_kwargs": {"enable_thinking": False}}
             kw["extra_body"] = extra_body
+        if callbacks:
+            kw["callbacks"] = callbacks
         return ChatOpenAI(**kw)
 
     from langchain_groq import ChatGroq
@@ -929,4 +982,6 @@ def make_real_model(provider: str, model: Optional[str] = None, effort: Optional
     kw = dict(model=model or "openai/gpt-oss-120b", api_key=api_key or os.environ["GROQ_API_KEY"], max_retries=6)
     if effort:
         kw["reasoning_effort"] = effort
+    if callbacks:
+        kw["callbacks"] = callbacks
     return ChatGroq(**kw)

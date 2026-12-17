@@ -435,3 +435,20 @@ def test_game_uses_fixed_tips_version(tmp_path):
         assert g.tips_versions["crewmate"] == want
     assert "偽物の教訓1" in meeting_server.GAMES["latest"].tips_text["crewmate"]
     assert "偽物の教訓1" not in meeting_server.GAMES["fixed"].tips_text["crewmate"]
+
+
+def test_usage_is_counted_per_game(game):
+    """会議サーバーのトークンは試合ごとに system/brain/usage.json に数える（試合側が cost.json に足す）"""
+    client, root = game
+    client.post("/meeting/speak", json=state("Steve"))
+    usage = json.loads((root / "system" / "brain" / "usage.json").read_text(encoding="utf-8"))
+    n = len([s for s in turns(root, "Steve")[0]["steps"] if "ai" in s])   # このターンの LLM の呼び出し
+    assert usage["fake"] == {"input": 100 * n, "output": 10 * n, "calls": n}
+    t = turns(root, "Steve")[0]
+    assert t["calls"][0]["output_tokens"] == 10
+
+
+def test_coach_returns_usage(tmp_path):
+    client = TestClient(meeting_server.app)
+    r = client.post("/coach", json={"role": "crewmate", "tips_dir": str(tmp_path / "tips"), "digest": "x", "names": []})
+    assert r.json()["usage"] == {"fake": {"input": 2000, "output": 400, "calls": 2}}

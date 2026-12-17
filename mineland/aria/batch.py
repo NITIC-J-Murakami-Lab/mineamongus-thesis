@@ -3,13 +3,23 @@
 使い方（標準ライブラリだけで動く）:
     python -m mineland.aria.batch <試合のフォルダ or バッチのフォルダ> ...     # 条件ごとの表を出す
     python -m mineland.aria.batch batch/parity_A --csv out.csv                # 1 試合 1 行の表も書き出す
+    python -m mineland.aria.batch batch/parity_A batch/official_A --compare parity official
+        # 同じ seed の試合を組にして比べる（勝率の差と 95% 区間・McNemar の正確検定・クルーの票の当たりの差）
 
 1 試合のフォルダ（--agent-save-root）から読むもの:
     history/system/result.json      勝敗・tick・seed（試合のスクリプトが最後に書く）
     history/system/truth.jsonl      役職・キル・通報・会議・追放・タスク
     history/system/meetings.jsonl   投票（誰が誰に入れたか）
     history/system/condition.json   条件
+    history/system/cost.json        API の費用（探索側 ＋ 会議サーバー。mineland/aria/cost.py）
+    tips_used.json                  会議の tips の版（run_batch.py が書く）
     main.log                        30 秒の打ち切り・通報の失敗の数（無ければ数えない）
+
+使えない試合（集計から除く。決めたもの）：
+  - 結果のない試合・切断（status が error / invalid）
+  - --meeting brain なのに会議サーバーにつながらなかった試合、または会議の発言・投票が 1 回でも Aria に戻った試合
+    （parity などの条件に、公式の会議が混ざるため）。--max-aria で許す回数を変えられる。
+    挙手制・自由発言から決まった順番に戻しただけ（floor）は、発言は会議サーバーが作るので除かない
 
 評価の主な指標（決めたもの）：インポスターの勝率、投票の正しさ。
   投票の正しさ = 追放のうちインポスターだった割合（eject_acc）と、生きているクルーの票のうちインポスターに入った割合
@@ -44,6 +54,8 @@ COLUMNS = [
     "ejections", "imposters_ejected", "crew_ejected", "skips",
     "crew_votes", "crew_votes_on_imposter", "crew_votes_skip",
     "tasks_done", "tasks_total", "explore_rooms_med", "quick_return", "js_timeouts", "report_fails",
+    "meeting", "brain_connected", "aria_speeches", "aria_votes", "floor_fallbacks", "excluded",
+    "cost_explore", "cost_meeting", "cost_total", "tips_version",
 ]
 
 
@@ -202,7 +214,39 @@ def game_row(game_dir: Path) -> Dict[str, Any]:
     row.update(_explore(game_dir / "history"))
     # 会議の tips の版（run_batch.py が書く tips_used.json。tips を使っていない試合は None）
     row["tips_version"] = (_json(game_dir / "tips_used.json") or {}).get("version")
+    # 会議を誰が行ったか（result.json の meeting・brain。古い試合にはない）
+    brain = res.get("brain") or {}
+    fb = brain.get("fallbacks") or {}
+    row.update(meeting=res.get("meeting"), brain_connected=brain.get("connected") if brain else None,
+               aria_speeches=fb.get("speak"), aria_votes=fb.get("vote"), floor_fallbacks=fb.get("floor"))
+    # 費用（cost.json。古い試合にはない）
+    cost = _json(system / "cost.json") or {}
+    row.update(cost_explore=(cost.get("explore") or {}).get("cost"), cost_meeting=(cost.get("meeting") or {}).get("cost"),
+               cost_total=cost.get("total"))
+    row["excluded"] = exclusion(row)
     return row
+
+
+def exclusion(row: Dict[str, Any], max_aria: int = 0) -> str:
+    """集計から除く理由（使える試合なら空）"""
+    if not row.get("winner"):
+        return {"invalid": "切断", "error": "結果なし"}.get(row.get("status"), "結果なし")
+    if row.get("meeting") == "brain":
+        if row.get("brain_connected") is False:
+            return "会議サーバーにつながらなかった"
+        n_sp, n_vo = int(row.get("aria_speeches") or 0), int(row.get("aria_votes") or 0)
+        if n_sp + n_vo > max_aria:
+            return f"会議が Aria に戻った（発言 {n_sp}・票 {n_vo}）"
+    return ""
+
+
+def usable(row: Dict[str, Any], max_aria: int = 0) -> bool:
+    return not exclusion(row, max_aria)
+
+
+def group_key(row: Dict[str, Any]) -> str:
+    """表の 1 行（条件。tips の版を固定した試合は、条件と版の組）"""
+    return str(row.get("condition")) + (f"・tips 版 {row['tips_version']}" if row.get("tips_version") is not None else "")
 
 
 # ── まとめ ────────────────────────────────────────────────────────────
@@ -230,16 +274,21 @@ def _med(xs: Iterable[Any]) -> str:
     return f"{statistics.median(xs):g}" if xs else "-"
 
 
-def summarize(rows: Sequence[Dict[str, Any]]) -> str:
+def _money(xs: Iterable[Any]) -> str:
+    xs = [float(x) for x in xs if x is not None]
+    return f"${sum(xs):.2f}（1 試合 ${sum(xs) / len(xs):.3f}）" if xs else "-"
+
+
+def summarize(rows: Sequence[Dict[str, Any]], max_aria: int = 0) -> str:
     by: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
-        key = str(r.get("condition")) + (f"・tips 版 {r['tips_version']}" if r.get("tips_version") is not None else "")
-        by.setdefault(key, []).append(r)
+        by.setdefault(group_key(r), []).append(r)
     lines = ["| 条件 | 試合（使えた / 全部） | インポスターの勝率 | 追放のうちインポスター | クルーの票のうちインポスター | "
-             "クルーの票のスキップ | 勝ち方（キル・時間切れ / タスク / 追放） | キル（中央値） | 長さ tick（中央値） | 自分で通報 |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "クルーの票のスキップ | 勝ち方（キル・時間切れ / タスク / 追放） | キル（中央値） | 長さ tick（中央値） | 自分で通報 | "
+             "費用（全部の試合） |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for cond, rs in sorted(by.items()):
-        ok = [r for r in rs if r.get("winner")]
+        ok = [r for r in rs if usable(r, max_aria)]
         imp_win = sum(1 for r in ok if r["winner"] == "imposter")
         ej = sum(r["ejections"] for r in ok)
         ej_imp = sum(r["imposters_ejected"] for r in ok)
@@ -253,7 +302,95 @@ def summarize(rows: Sequence[Dict[str, Any]]) -> str:
                                     sum(1 for r in ok if r["win_by"] == "vote"))
         lines.append(f"| {cond} | {len(ok)} / {len(rs)} | {_pct(imp_win, len(ok))} | {_pct(ej_imp, ej)} | "
                      f"{_pct(cv_imp, cv)} | {_pct(cv_skip, cv)} | {how} | {_med(r['kills'] for r in ok)} | "
-                     f"{_med(r['final_tick'] for r in ok)} | {_pct(selfr, rep)} |")
+                     f"{_med(r['final_tick'] for r in ok)} | {_pct(selfr, rep)} | {_money(r.get('cost_total') for r in rs)} |")
+    bad = [(r, exclusion(r, max_aria)) for r in rows if exclusion(r, max_aria)]
+    if bad:
+        lines += ["", "除いた試合：" + "、".join(f"{r.get('batch') or ''}{'/' if r.get('batch') else ''}{r['game']}（{why}）"
+                                           for r, why in bad)]
+    return "\n".join(lines)
+
+
+# ── 同じ seed の試合を組にして比べる ────────────────────────────────────
+def mcnemar_exact(b: int, c: int) -> float:
+    """McNemar の正確検定（両側）。b・c は食い違った組の数"""
+    n = b + c
+    if n == 0:
+        return 1.0
+    k = min(b, c)
+    p = sum(math.comb(n, i) for i in range(k + 1)) / 2 ** n
+    return min(1.0, 2 * p)
+
+
+def _bootstrap(pairs: Sequence[tuple], stat, n_boot: int = 10000, seed: int = 0) -> Optional[tuple]:
+    import random
+    if not pairs:
+        return None
+    rnd = random.Random(seed)
+    vals = []
+    for _ in range(n_boot):
+        sample = [pairs[rnd.randrange(len(pairs))] for _ in pairs]
+        v = stat(sample)
+        if v is not None:
+            vals.append(v)
+    if not vals:
+        return None
+    vals.sort()
+    return vals[int(0.025 * len(vals))], vals[min(len(vals) - 1, int(0.975 * len(vals)))]
+
+
+def _vote_rate(rows: Sequence[Dict[str, Any]]) -> Optional[float]:
+    n = sum(r["crew_votes"] for r in rows)
+    return sum(r["crew_votes_on_imposter"] for r in rows) / n if n else None
+
+
+def pair_rows(rows: Sequence[Dict[str, Any]], a: str, b: str, max_aria: int = 0):
+    """条件 a と b の試合を、配役の seed（role_seed）で組にする。どちらかが使えない組は外す"""
+    def index(key):
+        out: Dict[Any, Dict[str, Any]] = {}
+        for r in rows:
+            if group_key(r) == key and r.get("role_seed") is not None:
+                out[r["role_seed"]] = r
+        return out
+    ia, ib = index(a), index(b)
+    seeds = sorted(set(ia) & set(ib))
+    pairs = [(ia[s], ib[s]) for s in seeds if usable(ia[s], max_aria) and usable(ib[s], max_aria)]
+    return pairs, dict(only_a=len(set(ia) - set(ib)), only_b=len(set(ib) - set(ia)),
+                       dropped=len(seeds) - len(pairs))
+
+
+def compare(rows: Sequence[Dict[str, Any]], a: str, b: str, max_aria: int = 0) -> str:
+    pairs, info = pair_rows(rows, a, b, max_aria)
+    n = len(pairs)
+    lines = [f"# {a} と {b} の比較（同じ seed の組 {n} 組）", ""]
+    if not n:
+        return "\n".join(lines + ["組にできる試合がない（条件の名前と、同じ --seed-base・番号で回したかを確かめる）"])
+    wa = sum(1 for x, _ in pairs if x["winner"] == "imposter")
+    wb = sum(1 for _, y in pairs if y["winner"] == "imposter")
+    only_a = sum(1 for x, y in pairs if x["winner"] == "imposter" and y["winner"] != "imposter")
+    only_b = sum(1 for x, y in pairs if x["winner"] != "imposter" and y["winner"] == "imposter")
+    diff = (wa - wb) / n
+    ci = _bootstrap(pairs, lambda ps: (sum(x["winner"] == "imposter" for x, _ in ps)
+                                       - sum(y["winner"] == "imposter" for _, y in ps)) / len(ps))
+    lines += ["| 指標 | " + a + " | " + b + " | 差（" + a + " − " + b + "） | 95% 区間（組のブートストラップ） | 検定 |",
+              "|---|---|---|---|---|---|",
+              f"| インポスターの勝率 | {_pct(wa, n)} | {_pct(wb, n)} | {diff * 100:+.1f} 点 | "
+              + (f"{ci[0] * 100:+.1f}〜{ci[1] * 100:+.1f} 点" if ci else "-")
+              + f" | McNemar p = {mcnemar_exact(only_a, only_b):.3f}（{a} だけ勝ち {only_a}・{b} だけ勝ち {only_b}） |"]
+    va, vb = _vote_rate([x for x, _ in pairs]), _vote_rate([y for _, y in pairs])
+    if va is not None and vb is not None:
+        def vstat(ps):
+            x, y = _vote_rate([p[0] for p in ps]), _vote_rate([p[1] for p in ps])
+            return None if x is None or y is None else x - y
+        vci = _bootstrap(pairs, vstat)
+        lines.append(f"| クルーの票のうちインポスター | {va * 100:.0f}% | {vb * 100:.0f}% | {(va - vb) * 100:+.1f} 点 | "
+                     + (f"{vci[0] * 100:+.1f}〜{vci[1] * 100:+.1f} 点" if vci else "-") + " | - |")
+    notes = []
+    if info["dropped"]:
+        notes.append(f"どちらかが使えない組 {info['dropped']} 組を外した")
+    if info["only_a"] or info["only_b"]:
+        notes.append(f"相手のいない試合（{a} だけ {info['only_a']}・{b} だけ {info['only_b']}）は使っていない")
+    if notes:
+        lines += ["", "。".join(notes) + "。"]
     return "\n".join(lines)
 
 
@@ -264,7 +401,8 @@ def find_games(paths: Sequence[str]) -> List[Path]:
         if (p / "history").is_dir():
             out.append(p)
         elif p.is_dir():
-            out += sorted(d for d in p.iterdir() if d.is_dir() and (d / "history").is_dir())
+            # game_<番号>.failed-<時刻>（途中で止まってやり直した試合の残り）は数えない
+            out += sorted(d for d in p.iterdir() if d.is_dir() and (d / "history").is_dir() and ".failed-" not in d.name)
     return out
 
 
@@ -280,11 +418,17 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap = argparse.ArgumentParser(description="連続で回した試合を条件ごとにまとめる")
     ap.add_argument("paths", nargs="+", help="試合のフォルダか、試合のフォルダが並んだバッチのフォルダ")
     ap.add_argument("--csv", type=str, default=None, help="1 試合 1 行の表をここに書き出す")
+    ap.add_argument("--compare", nargs=2, metavar=("A", "B"), default=None,
+                    help="2 つの条件（表の「条件」の欄の名前）を、同じ seed の試合の組で比べる")
+    ap.add_argument("--max-aria", type=int, default=0,
+                    help="会議が Aria に戻った回数（発言＋票）がこれを超える試合を除く（既定 0：1 回でも戻ったら除く）")
     a = ap.parse_args(argv)
     rows = [game_row(g) for g in find_games(a.paths)]
     if a.csv:
         write_csv(rows, Path(a.csv))
-    print(summarize(rows))
+    print(summarize(rows, a.max_aria))
+    if a.compare:
+        print("\n" + compare(rows, a.compare[0], a.compare[1], a.max_aria))
 
 
 if __name__ == "__main__":

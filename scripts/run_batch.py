@@ -15,6 +15,8 @@
   - 結果を書いたあと --grace-sec 秒（既定 120）たっても試合のプロセスが残っていたら、止めて次へ進む
   - 試合が続けて --max-fail 回うまくいかなかったら止まる（API キーが切れたまま空回りしないように）
   - --meeting brain のときは、試合の前に会議サーバー（/health）が応えるかを確かめる
+  - 1 試合ごとに費用（探索側 ＋ 会議サーバー ＋ tips の書き直し。history/system/cost.json）を足していき、
+    --max-cost（ドル）に達したら止まる。数えるのはこのバッチのフォルダの試合だけ（コンテナを並べたときは、それぞれで数える）
 
 tips を書き直しながら回す（--evolve-role。--meeting brain のときだけ）:
     python scripts/run_batch.py --name evo_crew --condition parity --games 40 --evolve-role crewmate --evolve-every 5 \
@@ -72,6 +74,8 @@ def parse(argv):
                     help="結果（result.json）が出てから、試合のプロセスが終わるのを待つ秒数。超えたら止める")
     ap.add_argument("--max-fail", type=int, default=3, help="続けてこの回数うまくいかなかったら止める")
     ap.add_argument("--rest-sec", type=float, default=10.0, help="試合と試合の間に待つ秒数")
+    ap.add_argument("--max-cost", type=float, default=None,
+                    help="このバッチの費用（ドル）の合計がこれに達したら止める（cost.json がない古い試合は 0 として数える）")
     ap.add_argument("--evolve-role", choices=["crewmate", "imposter"], default=None,
                     help="この役職の会議の tips を、試合を重ねながら書き直していく（--meeting brain のとき）")
     ap.add_argument("--evolve-every", type=int, default=5, help="何試合ごとに tips を書き直すか")
@@ -128,6 +132,32 @@ def post_json(url, body, timeout):
         return json.loads(r.read().decode("utf-8"))
 
 
+def batch_prices(out):
+    """このバッチの試合の cost.json に残っている値段（モデル → [入力, 出力]、100 万トークンあたり）"""
+    prices = {}
+    for g in sorted(out.glob("game_*/history/system/cost.json")):
+        prices.update((batch._json(g) or {}).get("prices") or {})
+    return prices
+
+
+def usage_cost(usage, prices):
+    total = 0.0
+    for m, u in (usage or {}).items():
+        p = prices.get(m) or next((v for k, v in prices.items() if m.startswith(k) or k.startswith(m)), None)
+        if p:
+            total += (int(u.get("input") or 0) * p[0] + int(u.get("output") or 0) * p[1]) / 1_000_000
+    return total
+
+
+def spent(out):
+    """このバッチの費用の合計（使えなかった試合も含む ＋ tips の書き直し）"""
+    games = sum(float(r.get("cost_total") or 0) for r in (batch.game_row(g) for g in batch.find_games([str(out)])))
+    failed = sum(float((batch._json(p) or {}).get("total") or 0)
+                 for p in out.glob("game_*.failed-*/history/system/cost.json"))
+    coach = sum(float(d.get("cost") or 0) for d in batch._jsonl(out / "evolve_log.jsonl"))
+    return games + failed + coach
+
+
 def evolve_done(out, after_game):
     return any(d.get("after_game") == after_game and d.get("ok") for d in batch._jsonl(out / "evolve_log.jsonl"))
 
@@ -143,7 +173,7 @@ def maybe_evolve(a, out, runlog, url, tips_dir, i):
         used = batch._json(g / "tips_used.json") or {}
         if not (g / "history" / "system" / "result.json").exists() or used.get("version") != ver:
             continue
-        if batch.game_row(g)["status"] in ("ok", "timeout"):
+        if batch.usable(batch.game_row(g)):
             games.append(g)
     if not games:
         log(f"tips の書き直し：game_{i - a.evolve_every + 1:03d}〜{i:03d} に版 {ver} で終わった試合がないので、書き直さない",
@@ -162,7 +192,8 @@ def maybe_evolve(a, out, runlog, url, tips_dir, i):
         log(f"tips の書き直しに失敗した（{rec['error']}）。版 {ver} のまま続ける", runlog)
     else:
         rec.update(ok=bool(res.get("ok")), to_version=res.get("to_version"), changes=res.get("changes"),
-                   tips=res.get("tips"), error=res.get("error"), sec=round(time.time() - t0, 1))
+                   tips=res.get("tips"), error=res.get("error"), sec=round(time.time() - t0, 1),
+                   usage=res.get("usage") or {}, cost=round(usage_cost(res.get("usage"), batch_prices(out)), 6))
         if rec["ok"]:
             log(f"tips を書き直した：版 {ver} → 版 {res.get('to_version')}（{rec['sec']:g} 秒）\n"
                 + "\n".join(f"  {k}. {t}" for k, t in enumerate(res.get("tips") or [], 1))
@@ -252,6 +283,9 @@ def run_games(a, rest, out, runlog, url, tips_dir=None):
             continue
         if gdir.exists():
             gdir.rename(gdir.with_name(f"{gdir.name}.failed-{datetime.now():%Y%m%d-%H%M%S}"))
+        if a.max_cost is not None and spent(out) >= a.max_cost:
+            log(f"費用がこのバッチの上限（${a.max_cost:g}）に達したので止める（今 ${spent(out):.2f}）", runlog)
+            break
         if url and not brain_ok(url):
             log(f"会議サーバー（{url}）が応えないので止める", runlog)
             break
@@ -287,8 +321,10 @@ def run_games(a, rest, out, runlog, url, tips_dir=None):
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
         rows = [batch.game_row(g) for g in batch.find_games([str(out)])]
         batch.write_csv(rows, out / "results.csv")
+        cost = f"${row['cost_total']:.3f}" if row.get("cost_total") is not None else "費用不明"
         log(f"game_{i:03d}：{row['result'] or '結果なし'}（{row['status']}）キル {row['kills']}・追放 {row['ejections']}"
-            f"（うちインポスター {row['imposters_ejected']}）・{row['runner_min']} 分", runlog)
+            f"（うちインポスター {row['imposters_ejected']}）・{row['runner_min']} 分・{cost}（このバッチ ${spent(out):.2f}）"
+            + (f"\n  ※ 集計から除く：{row['excluded']}" if row.get("excluded") else ""), runlog)
         fails = 0 if row["status"] in ("ok", "timeout") else fails + 1
         if fails >= a.max_fail:
             log(f"{fails} 試合続けてうまくいかなかったので止める（game_{i:03d}/runner_stdout.log を見る）", runlog)

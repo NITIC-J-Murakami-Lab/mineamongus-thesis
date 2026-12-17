@@ -210,7 +210,7 @@ class BrainMeetingModule:
                 r = self.bridge.client.speak(st)
         except Exception as e:  # noqa: BLE001  つながらない・時間切れ → このターンだけ Aria の元のモジュール
             _log(f"{self.bot_name}: 会議サーバーに聞けなかったので、Aria の会議モジュールで発言する（{type(e).__name__}: {e}）")
-            self.bridge.fallbacks += 1
+            self.bridge.fell_back("speak")
             res = self.original.run(state_builder, memory, verbose)
             self._speech_count = getattr(self.original, "_speech_count", self._speech_count + 1)
             return res
@@ -218,7 +218,7 @@ class BrainMeetingModule:
         if r.get("error") and not text:
             # 会議サーバーの中でエラー（API キーがない・モデル名の誤りなど）→ このターンだけ Aria の元のモジュール
             _log(f"{self.bot_name}: 会議サーバーのエラーなので、Aria の会議モジュールで発言する（{r['error']}）")
-            self.bridge.fallbacks += 1
+            self.bridge.fell_back("speak")
             res = self.original.run(state_builder, memory, verbose)
             self._speech_count = getattr(self.original, "_speech_count", self._speech_count + 1)
             return res
@@ -267,7 +267,7 @@ class BrainVoteModule:
             r = self.bridge.client.vote(st)
         except Exception as e:  # noqa: BLE001
             _log(f"{self.bot_name}: 会議サーバーに聞けなかったので、Aria の投票モジュールで投票する（{type(e).__name__}: {e}）")
-            self.bridge.fallbacks += 1
+            self.bridge.fell_back("vote")
             res = self.original.run(game_state, state_builder, memory, verbose)
             self._has_voted = getattr(self.original, "_has_voted", True)
             self._last_vote_target = getattr(self.original, "_last_vote_target", None)
@@ -275,7 +275,7 @@ class BrainVoteModule:
         if r.get("error") and not r.get("reason"):
             # 投票しないまま終わった（会議サーバーの中でエラーなど）→ Aria の元のモジュールで投票する
             _log(f"{self.bot_name}: 会議サーバーで票が決まらなかったので、Aria の投票モジュールで投票する（{r['error']}）")
-            self.bridge.fallbacks += 1
+            self.bridge.fell_back("vote")
             res = self.original.run(game_state, state_builder, memory, verbose)
             self._has_voted = getattr(self.original, "_has_voted", True)
             self._last_vote_target = getattr(self.original, "_last_vote_target", None)
@@ -305,9 +305,16 @@ class BrainBridge:
         self.prefetched: dict[str, dict] = {}  # 挙手制：会議サーバーが選んだ話し手 → その発言（BrainMeetingModule が使う）
         self.ejected: dict[str, str] = {}   # 追放された人 → 役職
         self.fallbacks = 0
+        # Aria に戻った回数の内訳（試合の result.json の brain に残す。speak・vote は Aria の会議モジュールが発言・投票した回数、
+        # floor は挙手制・自由発言をやめて決まった順番に戻した回数。順番に戻しても発言は会議サーバーが作る）
+        self.fallback_kinds: dict[str, int] = {"speak": 0, "vote": 0, "floor": 0}
         # 自由発言の発言を流すときに呼ぶ（meeting_log がつなぐ）。自由発言は会議モジュールを通らないので、
         # これがないと試合側の会議の記録（system/meetings.md）に発言が残らなかった（game6・game8）
         self.on_speech: Optional[Callable[[str, str], None]] = None
+
+    def fell_back(self, kind: str) -> None:
+        self.fallbacks += 1
+        self.fallback_kinds[kind] = self.fallback_kinds.get(kind, 0) + 1
 
     def state_for(self, name: str, state_builder: Any, model: Optional[dict] = None,
                   alive: Optional[list[str]] = None) -> dict:
@@ -337,7 +344,7 @@ class BrainBridge:
             r = self.client.floor(st)
         except Exception as e:  # noqa: BLE001
             _log(f"挙手制の次の発言を会議サーバーに聞けなかった（{type(e).__name__}: {e}）。この会議は順番どおりに話す")
-            self.fallbacks += 1
+            self.fell_back("floor")
             return None
         if r.get("done"):
             _log(f"挙手制：議論を終える（{r.get('reason')}）")
@@ -361,7 +368,7 @@ class BrainBridge:
             r = self.client.free(st)
         except Exception as e:  # noqa: BLE001
             _log(f"自由発言を会議サーバーに聞けなかった（{type(e).__name__}: {e}）。この会議は順番どおりに話す")
-            self.fallbacks += 1
+            self.fell_back("floor")
             return None
         msgs = [m for m in (r.get("messages") or []) if m.get("speaker") in self.players and m.get("message")]
         for m in msgs:

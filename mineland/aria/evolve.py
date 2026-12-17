@@ -146,7 +146,7 @@ def _rows(batch_dir: Path) -> List[Dict[str, Any]]:
 def by_version(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
     for v in sorted({int(r["tips_version"]) for r in rows}):
-        rs = [r for r in rows if int(r["tips_version"]) == v and r.get("status") in ("ok", "timeout")]
+        rs = [r for r in rows if int(r["tips_version"]) == v and batch.usable(r)]
         imp = sum(1 for r in rs if r.get("winner") == "imposter")
         cv = sum(int(r.get("crew_votes") or 0) for r in rs)
         on = sum(int(r.get("crew_votes_on_imposter") or 0) for r in rs)

@@ -148,6 +148,7 @@ def test_fallback_to_aria_when_server_fails(game):
     gs = NS(alive_votable_players=["James", "Steve", "Olivia"])
     assert agents[2].vote_module.run(gs, builder(), memory())["code"] == "ORIGINAL_VOTE:Jason"
     assert bridge.fallbacks == 2
+    assert bridge.fallback_kinds == {"speak": 1, "vote": 1, "floor": 0}   # 試合の result.json の brain に残す
 
 
 def test_no_server_keeps_aria(tmp_path):
@@ -232,7 +233,7 @@ def test_floor_falls_back_when_server_is_gone(floor_game):
     agents, bridge, root = floor_game
     bridge.client.url = "http://127.0.0.1:9"
     assert bridge.floor_next(builder(), "James") is None
-    assert bridge.fallbacks == 1
+    assert bridge.fallbacks == 1 and bridge.fallback_kinds["floor"] == 1
 
 
 # ── 自由発言（--floor free） ─────────────────────────────────

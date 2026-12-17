@@ -1813,7 +1813,13 @@ finally:
                             "wall_sec": round(elapsed, 1), "final_tick": _final_tick,
                             "max_ticks": args.max_ticks, "condition": args.condition,
                             "role_seed": args.role_seed, "task_seed": args.task_seed,
-                            "imposters": [c["name"] for c in CHARACTERS if c["role"] == "imposter"]},
+                            "imposters": [c["name"] for c in CHARACTERS if c["role"] == "imposter"],
+                            # 会議を誰が行ったか。brain のつもりで会議サーバーにつながらなかった・Aria に戻った回数は、
+                            # 集計（mineland/aria/batch.py）で「Aria の混ざった試合」として除く
+                            "meeting": args.meeting if not args.wander else "none",
+                            "brain": ({"connected": brain_bridge is not None,
+                                       "fallbacks": dict(getattr(brain_bridge, "fallback_kinds", {}) or {})}
+                                      if args.meeting == "brain" and not args.wander else None)},
                            _f, ensure_ascii=False, indent=1)
         except Exception as _e:
             print(f"[Result] result.json を書けなかった（{type(_e).__name__}: {_e}）")
@@ -1845,6 +1851,15 @@ finally:
         print(f"Token usage saved to: {cost_path}")
     except Exception as e:
         print(f"[warn] token summary: {e}")
+
+    # 試合の費用（探索側 ＋ 会議サーバー）を history/system/cost.json に残す（run_batch.py の --max-cost と集計が読む）
+    try:
+        from mineland.aria.cost import write_game_cost
+        _c = write_game_cost(history_dir)
+        print(f"[Cost] 探索 ${_c['explore']['cost']:.4f} ＋ 会議サーバー ${_c['meeting']['cost']:.4f} ＝ ${_c['total']:.4f}"
+              + ("（値段の分からないモデルがある）" if _c.get("unknown_models") else ""))
+    except Exception as e:
+        print(f"[warn] cost.json: {type(e).__name__}: {e}")
 
     sys.stdout = sys.__stdout__
     sys.stderr = sys.__stderr__

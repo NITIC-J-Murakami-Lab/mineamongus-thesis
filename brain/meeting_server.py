@@ -227,6 +227,7 @@ class CoachResponse(BaseModel):
     changes: str = ""
     elapsed_sec: float = 0.0
     calls: int = 0
+    usage: dict = Field(default_factory=dict)   # モデル → {"input", "output", "calls"}（run_batch.py が費用に足す）
     error: Optional[str] = None
 
 
@@ -307,6 +308,8 @@ class Game:
         tips, self.tips_versions = core.load_tips_file(tips_dir, self.opts.tips_version)
         self.tips_text = {r: core.render_tips(r, tips[r]) for r in tips}
         (self.root / "system" / "brain").mkdir(parents=True, exist_ok=True)
+        # この試合で会議サーバーが使ったトークン（試合側が終わりに読み、cost.json に足す。mineland/aria/cost.py）
+        self.usage = core.UsageCounter(self.root / "system" / "brain" / "usage.json")
         for n in self.players:
             d = self.agent_dir(n)
             (d / "players").mkdir(parents=True, exist_ok=True)
@@ -421,13 +424,19 @@ def system_prompt(g: Game, name: str, st: MeetingState, phase: str) -> str:
     return text + core.FREE_RULE if g.opts.floor == "free" else text
 
 
+def real_model(g: Game, spec: ModelSpec):
+    """本物のモデル。呼び出しのトークンは、この試合の usage（system/brain/usage.json）に数える"""
+    return core.make_real_model(spec.provider, spec.name, spec.effort, base_url=spec.base_url,
+                                temperature=spec.temperature, extra_body=spec.extra_body,
+                                callbacks=[g.usage.handler(spec.name or "unknown")])
+
+
 def make_model(g: Game, name: str, st: MeetingState, phase: str):
     if FAKE:
         return FakeBrainModel(owner=name, phase=phase, others=[p for p in (st.alive or g.players) if p != name],
-                              floor=g.opts.floor == "bid", trust=g.opts.trust)
+                              floor=g.opts.floor == "bid", trust=g.opts.trust, callbacks=[g.usage.handler("fake")])
     spec = st.model or g.model
-    return core.make_real_model(spec.provider, spec.name, spec.effort, base_url=spec.base_url,
-                                temperature=spec.temperature, extra_body=spec.extra_body)
+    return real_model(g, spec)
 
 
 def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[str] = None,
@@ -629,8 +638,7 @@ def trust_model(g: Game, name: str, st: MeetingState):
     if FAKE:
         return FakeTrustModel(name, [p for p in (st.alive or g.players) if p != name])
     spec = st.model or g.model
-    return core.make_real_model(spec.provider, spec.name, spec.effort, base_url=spec.base_url,
-                                temperature=spec.temperature, extra_body=spec.extra_body)
+    return real_model(g, spec)
 
 
 # ──────────────────────────────────────────────
@@ -703,8 +711,7 @@ def bid_model(g: Game, name: str, st: MeetingState):
     if FAKE:
         return FakeBidModel(name, f"{g.run_id}:{st.meeting}")
     spec = st.model or g.model
-    return core.make_real_model(spec.provider, spec.name, spec.effort, base_url=spec.base_url,
-                                temperature=spec.temperature, extra_body=spec.extra_body)
+    return real_model(g, spec)
 
 
 @app.post("/meeting/floor", response_model=FloorResponse)
@@ -978,15 +985,18 @@ def coach(req: CoachRequest) -> CoachResponse:
         if not FAKE and (spec is None or not spec.name):
             raise HTTPException(400, "コーチのモデルが決まらない（まだ試合が /game/start していないので、model を渡す）")
         book = core.TurnBook()
+        usage = core.UsageCounter()
+        model_key = "fake" if FAKE else (spec.name or "unknown")
         tools = [core.make_revise_tips(req.role, book, req.names)]
         team = core.ROLE_JA[req.role]
         t0 = time.time()
         result, error, timer = None, None, core.TurnTimer()
         for attempt in range(1, req.retries + 2):
             book.revised.pop(req.role, None)
-            model = (FakeCoachModel(role=req.role) if FAKE else
+            model = (FakeCoachModel(role=req.role, callbacks=[usage.handler(model_key)]) if FAKE else
                      core.make_real_model(spec.provider, spec.name, spec.effort, base_url=spec.base_url,
-                                          temperature=spec.temperature, extra_body=spec.extra_body))
+                                          temperature=spec.temperature, extra_body=spec.extra_body,
+                                          callbacks=[usage.handler(model_key)]))
             agent = core.build_agent(model=model, tools=tools, system_prompt=f"あなたは Among Us の{team}のコーチ。",
                                      root=work, middleware=[core.make_end_turn(lambda: req.role in book.revised,
                                                                                f"coach_{req.role}")])
@@ -1016,7 +1026,7 @@ def coach(req: CoachRequest) -> CoachResponse:
         elapsed = time.time() - t0
         rec = dict(time=time.strftime("%Y-%m-%d %H:%M:%S"), role=req.role, from_version=ver, to_version=new_ver,
                    run_info=req.run_info, prompt=prompt, steps=[_step(x) for x in msgs], revised=rev, error=error,
-                   elapsed_sec=round(elapsed, 2), calls=timer.calls)
+                   elapsed_sec=round(elapsed, 2), calls=timer.calls, usage=usage.usage)
         (work / "turn.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     if rev:
         print(f"[コーチ] {team}の tips：版 {ver} → 版 {new_ver}（{req.n_games} 試合から、{elapsed:.0f} 秒）", flush=True)
@@ -1027,7 +1037,7 @@ def coach(req: CoachRequest) -> CoachResponse:
         print(f"[コーチ] {team}の tips は変えなかった（{error}）", flush=True)
     return CoachResponse(ok=bool(rev), from_version=ver, to_version=new_ver, tips=rev["tips"] if rev else cur,
                          changes=rev["changes"] if rev else "", elapsed_sec=round(elapsed, 2),
-                         calls=len(timer.calls), error=None if rev else error)
+                         calls=len(timer.calls), usage=usage.usage, error=None if rev else error)
 
 
 # ──────────────────────────────────────────────
@@ -1075,7 +1085,8 @@ class FakeBrainModel(BaseChatModel):
         if k >= len(script):
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content="おわり"))])
         name, args = script[k]
-        msg = AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"{self.owner}_{k}", "type": "tool_call"}])
+        msg = AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"{self.owner}_{k}", "type": "tool_call"}],
+                        usage_metadata={"input_tokens": 100, "output_tokens": 10, "total_tokens": 110})
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 
@@ -1102,7 +1113,8 @@ class FakeCoachModel(BaseChatModel):
         if k >= len(script):
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content="おわり"))])
         name, args = script[k]
-        msg = AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"coach_{k}", "type": "tool_call"}])
+        msg = AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"coach_{k}", "type": "tool_call"}],
+                        usage_metadata={"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200})
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 

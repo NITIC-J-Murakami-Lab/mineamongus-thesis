@@ -19,7 +19,7 @@ VM で、リポジトリのフォルダから実行する。
 cd ~/mineamongus-thesis && git pull && bash scripts/deploy.sh
 ```
 
-最後に `[mineamongus2] 29 個入った（<コミット>）` と出れば OK。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
+最後に `[mineamongus2] 30 個入った（<コミット>）` と出れば OK。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
 
 - `brain/core.py` と `brain/meeting_server.py` も入れ替わるので、会議サーバー（③）を立てているときは、Ctrl+C して立て直す。
 - 試合やバッチを回している最中には入れない（回している試合のファイルが途中で変わる）。終わってから入れる。
@@ -86,6 +86,7 @@ cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-
   `[Roles]` に「警告」が出たら、データパックの役職の行が想定と違うので、試合を止めて知らせる。
 - 終わると最後に `Finished (closed). Logs: …` と出る。片付け（MineLand を閉じる処理）が 60 秒で終わらなかったときは
   `Finished (timeout)` になるが、結果はもう書いてあるので問題ない。
+- その少し前に `[Cost] 探索 $… ＋ 会議サーバー $… ＝ $…` と、1 試合の費用が出る（`history/system/cost.json` にも残る）。
 - ログは `/root/MineLand/logs/<日付>/<時刻>/<…>/` にできる（取り方は ⑤）。
 
 ### 実験の条件（`--condition`）
@@ -150,7 +151,7 @@ zip には `main.log` と `history` フォルダ（バッチなら `game_<番号
 tmux の中なので `nohup` や `&` は付けずにそのまま回す（Ctrl+C で止められるように）。
 
 ```bash
-cd /root/MineLand && python scripts/run_batch.py --name parity_A --condition parity --games 50 --seed-base 1000 -- \
+cd /root/MineLand && python scripts/run_batch.py --name parity_A --condition parity --games 50 --seed-base 1000 --max-cost 35 -- \
   --no-parallel --verbose --model gpt-6-luna \
   --state-mode privileged --module-policy vlm --vlm-kill-fallback -1 \
   --memory-mode semantic --memory-belief-update llm --reflection-mode meeting \
@@ -168,6 +169,19 @@ cd /root/MineLand && python scripts/run_batch.py --name parity_A --condition par
 - 本番の数：parity 100、official 50、fixed 50。official と fixed は parity と同じ番号（1〜50）を使う。
 - 1 試合が `--timeout-min`（既定 50 分）を超えたら止めて次へ進む。続けて `--max-fail`（既定 3）回失敗したら、バッチごと止まる。
 - 結果を書いたあと 2 分（`--grace-sec`）たっても試合のプロセスが残っていたら、止めて次へ進む。
+- 費用：1 試合ごとに `batch.log` に「その試合の費用（このバッチの合計）」が出る（探索側 ＋ 会議サーバー ＋ tips の書き直し）。
+  `--max-cost`（ドル）に達したら、次の試合を始めずに止まる。上限はバッチのフォルダごと（コンテナを並べたら、それぞれに付ける）。
+  目安：1 試合 $0.4〜0.6 なので、50 試合なら `--max-cost 35` くらい。上げて同じコマンドを打てば続きから回る。
+
+### 使えない試合（集計から除く。本番の前に決めた基準）
+
+- 結果のない試合・切断。
+- `--meeting brain` なのに会議サーバーにつながらなかった試合と、会議の発言・投票が **1 回でも** Aria に戻った試合
+  （parity などの条件に、公式の会議が混ざるため）。挙手制・自由発言から決まった順番に戻っただけなら、発言は
+  会議サーバーが作るので除かない。
+- 除いた試合は、`batch.log` に「※ 集計から除く：…」と出て、表の下に「除いた試合：…」として並ぶ。
+  除いた分は、同じ番号でやり直すか、番号を足して補う。
+- 基準を緩めて比べたいときは `--max-aria 2`（発言＋票が 2 回までは除かない）のように付ける（論文には既定の結果を使う）。
 
 ### 止める・続きから回す
 
@@ -176,6 +190,33 @@ cd /root/MineLand && python scripts/run_batch.py --name parity_A --condition par
 - すぐ止める：ウィンドウ 2 で Ctrl+C。今の試合も一緒に止まり、次に同じコマンドを打つとその試合からやり直す。
 - VM やコンテナが再起動したとき：コンテナは自動で立ち上がる（`--restart unless-stopped`）が、会議サーバーとバッチは
   立ち上がらない。② ③ をやり直し、同じ run_batch のコマンドを打てば続きから回る。
+
+### 結果を VM に逃がす（cron で自動）
+
+結果はコンテナの中にしかないので、コンテナが壊れると消える。VM の cron で 30 分ごとに `~/games/backup/` に写しておく。
+終わった試合だけを、まだ取っていなければ取る（1 試合 20 MB ほど。200 試合で 4 GB くらい）。
+
+まず手で 1 回動かして確かめる（VM で、コンテナの外）。
+
+```bash
+bash ~/mineamongus-thesis/scripts/pull_results.sh mineamongus2
+```
+
+`新しく取った試合 <数>（/home/nayuta/games/backup/mineamongus2）` と出れば OK。cron に登録する。
+
+```bash
+crontab -e
+```
+
+開いたファイルの最後に 1 行足して保存する（コンテナを並べたら、名前を全部書く）。
+
+```
+*/30 * * * * bash $HOME/mineamongus-thesis/scripts/pull_results.sh mineamongus2 >> $HOME/games/backup.log 2>&1
+```
+
+- 動いているかは `tail ~/games/backup.log` で見る。
+- `docker` が `sudo` なしで使えるユーザーで登録する（`sudo` が要るなら `sudo usermod -aG docker nayuta` のあと入り直す）。
+- ⑤ でバッチを送るときは、`~/games/backup/mineamongus2/<名前>` を zip にしてもよい。
 
 ### 様子を見る（VM で、コンテナの外）
 
@@ -201,8 +242,19 @@ docker exec mineamongus2 bash -c 'ps aux | grep -E "amongus_2|node|java" | grep 
 cd /root/MineLand && python -m mineland.aria.batch batch/parity_A batch/official_A --csv all.csv
 ```
 
-条件ごとに、インポスターの勝率（95% の幅つき）・追放の正しさ・クルーの投票の正しさ・スキップ・勝ち方などが出る。
+条件ごとに、インポスターの勝率（95% の幅つき）・追放の正しさ・クルーの投票の正しさ・スキップ・勝ち方・費用などが出る。
 tips の版を固定した試合（⑧）は、条件と版の組ごとに分かれる。
+
+**条件どうしを比べる（本番の比較）**：同じ seed（同じ配役・タスク）の試合を組にして比べる。名前は表の「条件」の欄のとおり。
+
+```bash
+cd /root/MineLand && python -m mineland.aria.batch batch/parity_A batch/official_A --compare parity official
+```
+
+- インポスターの勝率の差（点）と、その 95% 区間（組ごとのブートストラップ）、McNemar の正確検定の p 値が出る。
+  検定に効くのは「片方だけインポスターが勝った組」の数（表に出る）。
+- クルーの票のうちインポスターに入った割合の差と、その 95% 区間も出る。
+- どちらかが使えない組と、相手のいない試合は除く（何組除いたかが出る）。
 
 ## ⑦ コンテナを並べて回す
 
@@ -236,7 +288,7 @@ cd ~/mineamongus-thesis && bash scripts/deploy.sh mineamongus2 mineamongus3
 ウィンドウ 2 のコンテナの中で実行する。
 
 ```bash
-cd /root/MineLand && python scripts/run_batch.py --name evo_crew --condition parity --games 40 --seed-base 5000 \
+cd /root/MineLand && python scripts/run_batch.py --name evo_crew --condition parity --games 40 --seed-base 5000 --max-cost 30 \
   --evolve-role crewmate --evolve-every 5 -- \
   --no-parallel --verbose --model gpt-6-luna ...（⑥ と同じ） --meeting brain --floor free --realtime \
   --crew-tasks 5 --mission-ticks 1200 --kill-cooldown 1800 --max-ticks 40000
@@ -275,7 +327,7 @@ cd /root/MineLand && python scripts/run_batch.py --name eval_v8 --condition pari
 ```
 
 ```bash
-cd /root/MineLand && python -m mineland.aria.batch batch/eval_v0 batch/eval_v8
+cd /root/MineLand && python -m mineland.aria.batch batch/eval_v0 batch/eval_v8 --compare "parity・tips 版 0" "parity・tips 版 8"
 ```
 
 評価は版が決まっているので、コンテナを分けて並べてよい（⑦。`--start` で番号を分ける）。
@@ -333,7 +385,7 @@ git pull origin claude/gracious-edison-xauiq1
 コンテナにファイルを入れる（`scripts/deploy.sh` の `FILES` と同じ一覧）。
 
 ```powershell
-foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "mineland/aria/cost.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
 ```
 
 入ったかを確かめる（`3` と出れば OK）。
