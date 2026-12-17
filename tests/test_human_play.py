@@ -1,6 +1,8 @@
 """人間がまざって遊ぶ（mineland/aria/human_play.py）のテスト"""
 
+import gzip
 import json
+import struct
 
 from mineland.aria import batch, human_play as hp
 from test_batch import make_game
@@ -138,7 +140,7 @@ def test_patch_hud_and_restore(tmp_path):
     before = {p: p.read_text() for p in f.rglob("*.mcfunction")}
     hp.patch_datapack(f, "Steve", "nayu_2")
     out = hp.patch_hud(f, "nayu_2", "crewmate", [3], {3: "Reactor"})
-    assert out == {"say": 2, "list": 1, "tick": 1}
+    assert out == {"say": 2, "list": 1, "tick": 1, "map": 0}
     assert (f / "tick.mcfunction").read_text().endswith(f"function mypack:{hp.HUD_FN}\n")
     assert (f / f"{hp.HUD_FN}.mcfunction").exists() and (f / f"{hp.SETUP_FN}.mcfunction").exists()
     notice = (f / "missions" / "finish_notice3.mcfunction").read_text()
@@ -159,3 +161,96 @@ def test_restore_old_marker_without_backups(tmp_path):
     (f / hp.MARKER).write_text(json.dumps({"slot": "Steve", "name": "nayu_2", "files": ["start.mcfunction"]}))
     assert hp.restore_datapack(f)["name"] == "nayu_2"
     assert (f / "start.mcfunction").read_text() == "tp Steve 1 2 3\n"
+
+
+def _read_nbt(raw: bytes):
+    """テスト用の小さな NBT の読み手（地図に使う型だけ）"""
+    b, i = gzip.decompress(raw), 0
+
+    def take(n):
+        nonlocal i
+        i += n
+        return b[i - n:i]
+
+    def name():
+        return take(struct.unpack(">H", take(2))[0]).decode()
+
+    def payload(t):
+        if t == 1:
+            return take(1)[0]
+        if t == 3:
+            return struct.unpack(">i", take(4))[0]
+        if t == 7:
+            return take(struct.unpack(">i", take(4))[0])
+        if t == 8:
+            return name()
+        if t == 9:
+            et, n = take(1)[0], struct.unpack(">i", take(4))[0]
+            return [payload(et) for _ in range(n)]
+        if t == 10:
+            d = {}
+            while True:
+                tt = take(1)[0]
+                if tt == 0:
+                    return d
+                k = name()
+                d[k] = payload(tt)
+        raise AssertionError(t)
+
+    assert take(1)[0] == 10
+    name()
+    return payload(10)
+
+
+def test_map_dat_is_a_valid_empty_map():
+    root = _read_nbt(hp.map_dat(103, 75))
+    assert root["DataVersion"] == hp.MAP_DATA_VERSION
+    d = root["data"]
+    assert (d["xCenter"], d["zCenter"], d["scale"], d["locked"]) == (103, 75, 0, 0)
+    assert d["dimension"] == "minecraft:overworld" and d["trackingPosition"] == 1
+    assert len(d["colors"]) == 128 * 128 and d["banners"] == [] and d["frames"] == []
+
+
+def test_map_covers_every_task_spot():
+    # 公式のタスクの場所（James.txt の座標）は x 81〜127・z 35〜125。1 枚（中心 -64〜+63）に、まわり 8 ブロックの余裕で入る
+    cx, cz = hp.MAP_CENTER
+    assert cx - 64 <= 81 - 8 and 127 + 8 <= cx + 63 and cz - 64 <= 35 - 8 and 125 + 8 <= cz + 63
+
+
+def test_room_rules_match_pos_to_room():
+    from mineland.aria.recorder.rooms import pos_to_room
+    for xi in range(7000, 14000, 37):
+        for zi in range(1000, 13000, 41):
+            x, z = xi / 100, zi / 100
+            assert hp.room_of_scaled(xi, zi) == pos_to_room(x, z), (x, z)
+    _, _, room = hp.map_room_lines("nayu_2")
+    assert room.count("run title nayu_2 actionbar") == len(hp.ROOM_RULES) + 1
+    assert "data get entity nayu_2 Pos[0] 100" in room
+
+
+def test_map_item_and_swap_back():
+    item = hp.map_item({3: (104.5, 118.2)})
+    assert item.startswith(f"minecraft:filled_map{{map:{hp.MAP_ID},Decorations:[")
+    assert f'{{id:"t3",type:{hp.RED_X}b,x:104.5d,z:118.2d' in item
+    setup, hud, _ = hp.map_room_lines("nayu_2", {3: (104.5, 118.2)})
+    assert f"item replace entity nayu_2 weapon.offhand with {item}" in setup
+    # F で持ち替えた：印を付けてから、ホットバーへ左手のものを戻し、左手に地図を戻す（この順）
+    i = hud.index('execute as nayu_2 if data entity @s Inventory[{Slot:4b,id:"minecraft:filled_map"}] run tag @s add mau_sw')
+    assert hud[i + 1] == "execute as @a[name=nayu_2,tag=mau_sw] run item replace entity @s hotbar.4 from entity @s weapon.offhand"
+    assert hud[i + 2].endswith(f"weapon.offhand with {item}") and hud[i + 3] == "tag nayu_2 remove mau_sw"
+    assert any(x.startswith("execute as nayu_2 unless data entity @s Inventory[{Slot:-106b}]") for x in hud)
+
+
+def test_patch_hud_puts_the_map_into_the_world_and_restore_removes_it(tmp_path):
+    world = tmp_path / "amongus_2im"
+    f = world / "datapacks" / "my_pack" / "data" / "mypack" / "functions"
+    (f / "missions").mkdir(parents=True)
+    (world / "level.dat").write_bytes(b"x")
+    (f / "tick.mcfunction").write_text("function mypack:loop\n")
+    hp.patch_datapack(f, "Steve", "nayu_2")
+    out = hp.patch_hud(f, "nayu_2", "crewmate", [3], {3: "Reactor"}, spots={3: (104.5, 118.2)})
+    dat = world / "data" / f"map_{hp.MAP_ID}.dat"
+    assert out["map"] == 1 and dat.exists() and (f / f"{hp.ROOM_FN}.mcfunction").exists()
+    hp.restore_datapack(f)
+    assert not dat.exists() and not (f / f"{hp.ROOM_FN}.mcfunction").exists()
+    assert (f / "tick.mcfunction").read_text() == "function mypack:loop\n"

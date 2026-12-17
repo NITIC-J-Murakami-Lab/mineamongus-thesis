@@ -701,11 +701,14 @@ if HUMAN:
     # 人間の画面：右のサイドバーに自分のタスク・上に進み具合。全員の状態（sidebar・Tab・say・名前タグ）は人間から隠す
     _hrooms = {int(_t): crew_tasks._room(TASK_LOCATIONS.get(int(_t))) for _t in (_htasks or [])}
     _hmate = next((c.get("teammate") for c in CHARACTERS if c["name"] == _hname), None)
-    _hud = _human.patch_hud(_FUNCS_DIR, _hname, HUMAN["role"], _htasks or [], _hrooms, _hmate)
+    _hspots = {int(_t): (TASK_LOCATIONS[int(_t)][0], TASK_LOCATIONS[int(_t)][2])
+               for _t in (_htasks or []) if TASK_LOCATIONS.get(int(_t))}
+    _hud = _human.patch_hud(_FUNCS_DIR, _hname, HUMAN["role"], _htasks or [], _hrooms, _hmate, _hspots)
     print(f"[Human] 人間の画面：タスクのサイドバー・" + ("進み具合のバー・" if HUMAN["role"] == "crewmate" else "")
+          + f"左手の地図（印 {len(_hspots)} 個）・いまいる部屋・"
           + f"ミッションの通知 {_hud['say']} 行を人間以外へ・Tab の一覧 {_hud['list']} 行を隠した")
-    if _hud["say"] != 21 or _hud["list"] != 20 or not _hud["tick"]:
-        print("[Human] 警告：データパックの書き換えた数が想定（通知 21・Tab 20・tick 1）と違う")
+    if _hud["say"] != 21 or _hud["list"] != 20 or not _hud["tick"] or not _hud["map"]:
+        print("[Human] 警告：データパックの書き換えた数が想定（通知 21・Tab 20・tick 1・地図 1）と違う")
     # ボットは人間の枠を除いた 7 人だけ立てる
     agents_config_raw = [c for c in agents_config_raw if c["name"] != _slot]
 

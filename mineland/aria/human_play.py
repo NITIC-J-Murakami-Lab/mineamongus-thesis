@@ -28,9 +28,11 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import random
 import re
+import struct
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence
 
@@ -40,7 +42,11 @@ BAK = ".human_bak"
 HUD_TEAM, BOT_TEAM, HUD_COLOR = "mau_human", "mau_bots", "gold"
 LIST_SLOT = "sidebar.team.gray"          # Tab の一覧（list）の代わり。誰も入っていない色
 HUD_OBJ, DONE_OBJ, BAR = "mau_tasks", "mau_done", "mineamongus:tasks"
-HUD_FN, SETUP_FN = "human_hud", "human_setup"
+HUD_FN, SETUP_FN, ROOM_FN = "human_hud", "human_setup", "human_room"
+# 地図：中心を船の真ん中にした 1 枚（128×128 ブロック）。番号はワールドのほかの地図とぶつからない大きい数
+MAP_ID, MAP_CENTER = 31000, (104, 80)
+MAP_DATA_VERSION = 3105                  # Minecraft 1.19
+RED_X = 26                               # 地図の印の種類（MapDecoration.Type の RED_X）
 ROLE_JA = {"crewmate": "クルー", "imposter": "インポスター"}
 
 
@@ -196,9 +202,123 @@ def _entry(mark: str, num: int, room: Optional[str]) -> str:
     return re.sub(r"\s+", "_", label)[:40]
 
 
+# ── 地図（左手）と、いまいる部屋（ホットバーの上） ──
+def _nbt_str(s: str) -> bytes:
+    b = s.encode("utf-8")
+    return struct.pack(">H", len(b)) + b
+
+
+def map_dat(x_center: int, z_center: int) -> bytes:
+    """中身が空の地図（map_<番号>.dat、gzip した NBT）。人間が持つとゲームが周りを描く"""
+    def tag(t: int, name: str, payload: bytes) -> bytes:
+        return bytes([t]) + _nbt_str(name) + payload
+    data = b"".join([
+        tag(1, "scale", b"\x00"),
+        tag(8, "dimension", _nbt_str("minecraft:overworld")),
+        tag(1, "trackingPosition", b"\x01"),
+        tag(1, "unlimitedTracking", b"\x00"),
+        tag(1, "locked", b"\x00"),
+        tag(3, "xCenter", struct.pack(">i", int(x_center))),
+        tag(3, "zCenter", struct.pack(">i", int(z_center))),
+        tag(9, "banners", b"\x0a" + struct.pack(">i", 0)),
+        tag(9, "frames", b"\x0a" + struct.pack(">i", 0)),
+        tag(7, "colors", struct.pack(">i", 128 * 128) + bytes(128 * 128)),
+    ]) + b"\x00"
+    root = tag(10, "", tag(10, "data", data) + tag(3, "DataVersion", struct.pack(">i", MAP_DATA_VERSION)) + b"\x00")
+    return gzip.compress(root, mtime=0)
+
+
+def map_item(spots: Optional[Mapping[int, Sequence[float]]] = None) -> str:
+    """左手に持たせる地図。spots（タスクの番号 → (x, z)）に赤い × の印"""
+    decos = ",".join(f'{{id:"t{t}",type:{RED_X}b,x:{float(xz[0]):.1f}d,z:{float(xz[1]):.1f}d,rot:180.0d}}'
+                     for t, xz in sorted((spots or {}).items()))
+    return f"minecraft:filled_map{{map:{MAP_ID},Decorations:[{decos}]}}"
+
+
+# recorder/rooms.py の pos_to_room と同じ判定（上から順に最初に当てはまった部屋）。(部屋, x の範囲, z の範囲)。
+# 範囲は (下限, 上限, 上限を含まないか)。None は制限なし
+ROOM_RULES = [
+    ("Navigation", (None, None, False), (None, 42, False)),
+    ("Weapons", (None, 88, False), (53, 64, False)),
+    ("O2", (89, 99, False), (53, 60, False)),
+    ("Shields", (113, None, False), (None, 59, False)),
+    ("Communications", (120, None, False), (60, 70, False)),
+    ("Storage", (110, None, False), (70, 88, False)),
+    ("Admin", (105, 110, False), (70, 78, False)),
+    ("Electrical", (115, None, False), (88, 100, False)),
+    ("Lower Engine", (109, None, False), (106, None, False)),
+    ("Reactor", (100, 108, False), (115, None, False)),
+    ("Security", (100, 108, False), (106, 115, True)),
+    ("Upper Engine", (None, 95, False), (106, None, False)),
+    ("Medbay", (88, 95, False), (88, 100, False)),
+    ("Cafeteria", (80, 102, False), (64, 90, False)),
+]
+HALLWAY = "Hallway"
+SCALE = 100           # 座標を 100 倍した整数で比べる（data get の切り捨てで境界がずれないように）
+
+
+def _range(lo, hi, strict) -> Optional[str]:
+    if lo is None and hi is None:
+        return None
+    a = "" if lo is None else str(lo * SCALE)
+    b = "" if hi is None else str(hi * SCALE - (1 if strict else 0))
+    return f"{a}..{b}"
+
+
+def room_of_scaled(x100: int, z100: int) -> str:
+    """mcfunction と同じ判定を Python で（テスト用）"""
+    def ok(v, r):
+        lo, hi, strict = r
+        return (lo is None or v >= lo * SCALE) and (hi is None or v <= hi * SCALE - (1 if strict else 0))
+    for room, rx, rz in ROOM_RULES:
+        if ok(x100, rx) and ok(z100, rz):
+            return room
+    return HALLWAY
+
+
+def map_room_lines(name: str, spots: Optional[Mapping[int, Sequence[float]]] = None):
+    """(setup, hud) の行。左手の地図を保つ（F で持ち替えたら戻す）・いまいる部屋を 1 秒ごとに出す"""
+    item = map_item(spots)
+    is_map = 'id:"minecraft:filled_map"'
+    setup = ["scoreboard objectives add mau_x dummy", "scoreboard objectives add mau_z dummy",
+             "scoreboard objectives add mau_room dummy", "scoreboard objectives add mau_tick dummy",
+             f"item replace entity {name} weapon.offhand with {item}"]
+    hud = []
+    # F で持ち替えた：ホットバーの地図と左手のもの（投票のアイテムなど）を入れ替えて戻す
+    # （先に印を付けてから動かす。動かした後では「ホットバーに地図がある」が分からなくなる）
+    me = f"@a[name={name},tag=mau_sw]"
+    for i in range(9):
+        hud += [f"execute as {name} if data entity @s Inventory[{{Slot:{i}b,{is_map}}}] run tag @s add mau_sw",
+                f"execute as {me} run item replace entity @s hotbar.{i} from entity @s weapon.offhand",
+                f"execute as {me} run item replace entity @s weapon.offhand with {item}",
+                f"tag {name} remove mau_sw"]
+    for i in range(9, 36):    # インベントリの画面で動かした地図は消す（左手が空なら下で戻る）
+        hud.append(f"execute as {name} if data entity @s Inventory[{{Slot:{i}b,{is_map}}}] run "
+                   f"item replace entity @s inventory.{i - 9} with minecraft:air")
+    hud.append(f"execute as {name} unless data entity @s Inventory[{{Slot:-106b}}] run "
+               f"item replace entity @s weapon.offhand with {item}")
+    # いまいる部屋（20 tick ごと）
+    hud += [f"scoreboard players add {name} mau_tick 1",
+            f"execute if score {name} mau_tick matches 20.. run function mypack:{ROOM_FN}"]
+    room = [f"scoreboard players set {name} mau_tick 0",
+            f"execute store result score {name} mau_x run data get entity {name} Pos[0] {SCALE}",
+            f"execute store result score {name} mau_z run data get entity {name} Pos[2] {SCALE}",
+            f"scoreboard players set {name} mau_room 0"]
+    for i, (_room, rx, rz) in enumerate(ROOM_RULES, start=1):
+        conds = "".join(f" if score {name} {obj} matches {r}"
+                        for obj, r in (("mau_x", _range(*rx)), ("mau_z", _range(*rz))) if r)
+        room.append(f"execute if score {name} mau_room matches 0{conds} run scoreboard players set {name} mau_room {i}")
+    for i, label in enumerate([HALLWAY] + [r[0] for r in ROOM_RULES]):
+        text = json.dumps([{"text": "いま：", "color": "gray"}, {"text": label, "color": "white", "bold": True}],
+                          ensure_ascii=False)
+        room.append(f"execute if score {name} mau_room matches {i} run title {name} actionbar {text}")
+    return setup, hud, "\n".join(room) + "\n"
+
+
 def hud_functions(name: str, role: str, tasks: Sequence[int], rooms: Optional[Mapping[int, Optional[str]]] = None,
-                  teammate: Optional[str] = None) -> Dict[str, str]:
-    """human_setup（試合の始めに 1 回）と human_hud（毎 tick）の中身"""
+                  teammate: Optional[str] = None,
+                  spots: Optional[Mapping[int, Sequence[float]]] = None) -> Dict[str, str]:
+    """human_setup（試合の始めに 1 回）・human_hud（毎 tick）・human_room（1 秒ごと）の中身"""
     rooms = rooms or {}
     tasks = [int(t) for t in tasks or []]
     crew = role == "crewmate"
@@ -239,11 +359,13 @@ def hud_functions(name: str, role: str, tasks: Sequence[int], rooms: Optional[Ma
             setup.append(f"scoreboard players set {_entry('・', t, rooms.get(t))} {HUD_OBJ} {t}")
         if teammate:
             setup.append(f"scoreboard players set 相方:{teammate} {HUD_OBJ} 0")
-    return {SETUP_FN: "\n".join(setup) + "\n", HUD_FN: "\n".join(hud) + "\n"}
+    m_setup, m_hud, room = map_room_lines(name, spots)
+    return {SETUP_FN: "\n".join(setup + m_setup) + "\n", HUD_FN: "\n".join(hud + m_hud) + "\n", ROOM_FN: room}
 
 
 def patch_hud(functions_dir, name: str, role: str, tasks: Sequence[int],
-              rooms: Optional[Mapping[int, Optional[str]]] = None, teammate: Optional[str] = None) -> Dict[str, int]:
+              rooms: Optional[Mapping[int, Optional[str]]] = None, teammate: Optional[str] = None,
+              spots: Optional[Mapping[int, Sequence[float]]] = None) -> Dict[str, int]:
     """patch_datapack のあとに呼ぶ。人間に見えてしまう通知を隠し、人間の画面の関数を足す。数を返す"""
     functions_dir = Path(functions_dir)
     info = _load_marker(functions_dir) or {"slot": name, "name": name, "files": [], "created": []}
@@ -260,11 +382,22 @@ def patch_hud(functions_dir, name: str, role: str, tasks: Sequence[int],
         text = tick.read_text(encoding="utf-8")
         _edit(functions_dir, info, "tick.mcfunction", text.rstrip("\n") + f"\nfunction mypack:{HUD_FN}\n")
         out["tick"] = 1
-    for fn, body in hud_functions(name, role, tasks, rooms, teammate).items():
+    for fn, body in hud_functions(name, role, tasks, rooms, teammate, spots).items():
         rel = f"{fn}.mcfunction"
         (functions_dir / rel).write_text(body, encoding="utf-8")
         if rel not in info["created"]:
             info["created"].append(rel)
+    # 地図のファイルはワールドの data/ に置く（ワールドは試合ごとにここからコピーされる）
+    world = functions_dir.parents[4] if len(functions_dir.parents) > 4 else None
+    out["map"] = 0
+    if world is not None and (world / "level.dat").exists():
+        dat = world / "data" / f"map_{MAP_ID}.dat"
+        dat.parent.mkdir(exist_ok=True)
+        dat.write_bytes(map_dat(*MAP_CENTER))
+        rel = f"../../../../../data/map_{MAP_ID}.dat"
+        if rel not in info["created"]:
+            info["created"].append(rel)
+        out["map"] = 1
     _save_marker(functions_dir, info)
     return out
 
@@ -290,6 +423,7 @@ def intro_lines(name: str, slot: str, characters: Sequence[Mapping], tasks: Opti
         lines.append(f"{head}：" + "、".join(where))
         lines.append("タスクは、その場所のボタンを押して、終わるまでその場で動かずに待つ")
         lines.append("右のサイドバーにいつでも出ている" + ("（終わったら ✔。上のバーが進み具合）" if not fake else ""))
+        lines.append("左手の地図の赤い × がタスクの場所（地図は持った瞬間に描かれる）。いまいる部屋はホットバーの上に出る")
     lines.append("会議ではチャット（T キー）で話す。投票はホットバーのアイテムを選んで右クリック")
     return lines
 
