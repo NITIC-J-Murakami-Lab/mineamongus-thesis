@@ -698,6 +698,14 @@ if HUMAN:
         _xyz = TASK_LOCATIONS.get(int(_t))
         _places[int(_t)] = (f"{crew_tasks._room(_xyz) or '?'} {_xyz[0]},{_xyz[1]},{_xyz[2]}" if _xyz else None)
     HUMAN["intro"] = _human.intro_lines(_hname, _slot, CHARACTERS, _htasks, _places, fake=_hfake)
+    # 人間の画面：右のサイドバーに自分のタスク・上に進み具合。全員の状態（sidebar・Tab・say・名前タグ）は人間から隠す
+    _hrooms = {int(_t): crew_tasks._room(TASK_LOCATIONS.get(int(_t))) for _t in (_htasks or [])}
+    _hmate = next((c.get("teammate") for c in CHARACTERS if c["name"] == _hname), None)
+    _hud = _human.patch_hud(_FUNCS_DIR, _hname, HUMAN["role"], _htasks or [], _hrooms, _hmate)
+    print(f"[Human] 人間の画面：タスクのサイドバー・" + ("進み具合のバー・" if HUMAN["role"] == "crewmate" else "")
+          + f"ミッションの通知 {_hud['say']} 行を人間以外へ・Tab の一覧 {_hud['list']} 行を隠した")
+    if _hud["say"] != 21 or _hud["list"] != 20 or not _hud["tick"]:
+        print("[Human] 警告：データパックの書き換えた数が想定（通知 21・Tab 20・tick 1）と違う")
     # ボットは人間の枠を除いた 7 人だけ立てる
     agents_config_raw = [c for c in agents_config_raw if c["name"] != _slot]
 
@@ -795,6 +803,7 @@ agents_name = [obs[i]["name"] for i in range(agents_count)]
 active_agents = min(agents_count, len(agents))
 ROLE_OF = {c["name"]: c["role"] for c in CHARACTERS}   # ボットの番号（agents_name の順）と CHARACTERS の順はずれうる（人間がまざるとき）
 if HUMAN and getattr(mland, "server_manager", None) is not None:
+    mland.server_manager.execute(f"function mypack:{_human.SETUP_FN}")
     for _cmd in _human.tellraw_commands(HUMAN["name"], HUMAN["intro"]):
         mland.server_manager.execute(_cmd)
     print(f"[Human] {HUMAN['name']} に役職とタスクをゲームの中で知らせた")
