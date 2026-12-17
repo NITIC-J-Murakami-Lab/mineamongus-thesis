@@ -17,6 +17,7 @@
 
 使えない試合（集計から除く。決めたもの）：
   - 結果のない試合・切断（status が error / invalid）
+  - 人間がまざった試合（--human-name。遊ぶ用）
   - --meeting brain なのに会議サーバーにつながらなかった試合、または会議の発言・投票が 1 回でも Aria に戻った試合
     （parity などの条件に、公式の会議が混ざるため）。--max-aria で許す回数を変えられる。
     挙手制・自由発言から決まった順番に戻しただけ（floor）は、発言は会議サーバーが作るので除かない
@@ -54,7 +55,7 @@ COLUMNS = [
     "ejections", "imposters_ejected", "crew_ejected", "skips",
     "crew_votes", "crew_votes_on_imposter", "crew_votes_skip",
     "tasks_done", "tasks_total", "explore_rooms_med", "quick_return", "js_timeouts", "report_fails",
-    "meeting", "brain_connected", "aria_speeches", "aria_votes", "floor_fallbacks", "excluded",
+    "human", "meeting", "brain_connected", "aria_speeches", "aria_votes", "floor_fallbacks", "excluded",
     "cost_explore", "cost_meeting", "cost_total", "tips_version",
 ]
 
@@ -223,6 +224,7 @@ def game_row(game_dir: Path) -> Dict[str, Any]:
     cost = _json(system / "cost.json") or {}
     row.update(cost_explore=(cost.get("explore") or {}).get("cost"), cost_meeting=(cost.get("meeting") or {}).get("cost"),
                cost_total=cost.get("total"))
+    row["human"] = bool(res.get("human"))
     row["excluded"] = exclusion(row)
     return row
 
@@ -231,6 +233,8 @@ def exclusion(row: Dict[str, Any], max_aria: int = 0) -> str:
     """集計から除く理由（使える試合なら空）"""
     if not row.get("winner"):
         return {"invalid": "切断", "error": "結果なし"}.get(row.get("status"), "結果なし")
+    if row.get("human"):
+        return "人間がまざった試合"
     if row.get("meeting") == "brain":
         if row.get("brain_connected") is False:
             return "会議サーバーにつながらなかった"

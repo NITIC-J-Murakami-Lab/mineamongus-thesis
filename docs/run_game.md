@@ -19,7 +19,7 @@ VM で、リポジトリのフォルダから実行する。
 cd ~/mineamongus-thesis && git pull && bash scripts/deploy.sh
 ```
 
-最後に `[mineamongus2] 30 個入った（<コミット>）` と出れば OK。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
+最後に `[mineamongus2] 31 個入った（<コミット>）` と出れば OK。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
 
 - `brain/core.py` と `brain/meeting_server.py` も入れ替わるので、会議サーバー（③）を立てているときは、Ctrl+C して立て直す。
 - 試合やバッチを回している最中には入れない（回している試合のファイルが途中で変わる）。終わってから入れる。
@@ -334,6 +334,50 @@ cd /root/MineLand && python -m mineland.aria.batch batch/eval_v0 batch/eval_v8 -
 別のコンテナで評価するときは、`batch/evo_crew/tips` をそのコンテナにもコピーしておく
 （VM で `docker cp mineamongus2:/root/MineLand/batch/evo_crew/tips /tmp/tips && docker exec mineamongus3 mkdir -p /root/MineLand/batch/evo_crew && docker cp /tmp/tips mineamongus3:/root/MineLand/batch/evo_crew/tips`）。
 
+## ⑨ 人間がまざって遊ぶ（実験には使わない）
+
+8 人のうち 1 つの枠（既定 Steve。色・スロット・立ち位置・投票の番号はそのまま）を、あなたの Minecraft のアカウント名に
+差し替えて、ほかの 7 人だけボットにする。人間がまざった試合は、集計（⑥）から自動で除く。
+
+**用意**：Minecraft Java 版のランチャーで、バージョン **1.19** の起動構成を作っておく。サーバーは online-mode=false。
+
+1. 会議サーバー（③）を立てる。
+2. ウィンドウ 2 のコンテナの中で試合を始める（`<アカウント名>` は自分の Minecraft の名前。リポジトリには残らない）。
+
+   ```bash
+   cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-parallel --verbose --model gpt-6-luna \
+     ...（④ と同じ） --condition parity --meeting brain --floor free --realtime \
+     --crew-tasks 5 --mission-ticks 1200 --kill-cooldown 1800 --max-ticks 40000 \
+     --human-name <アカウント名> --human-role crewmate
+   ```
+
+3. `[Human] Minecraft Java 版 1.19 で <VM の IP>:25565 に … で入ってください` と、役職・タスクが出て止まる。
+   Minecraft で「マルチプレイ → `<VM の IP>:25565`」に入り、入ったらウィンドウ 2 で Enter を押す。試合が始まる。
+4. 始まると、ゲームの中にも役職・相方・タスクの番号と部屋が（自分だけに）出る。
+
+| オプション | 中身 |
+|---|---|
+| `--human-name` | Minecraft のアカウント名（英数字と `_` の 3〜16 文字。ボットの名前とは別にする） |
+| `--human-slot` | 使う枠（既定 `Steve`）。`James`・`Olivia` なども選べる |
+| `--human-role` | `random`（くじのまま。既定）・`crewmate`・`imposter`。くじと違えば、反対の役職の誰かと入れ替える |
+| `--human-wait-sec` | Enter を待たずに、この秒数だけ待ってから始める |
+
+**遊び方**
+
+- タスク：その場所のボタンを押し、終わるまでその場で動かずに待つ（ボットと同じ）。
+- インポスター：近くのクルーを左クリックで攻撃してキル（ボットと同じ。CT あり）。偽タスクの場所も出るので、やるふりに使う。
+- 会議：チャット（T キー）で話す。ボットにも会議サーバーにも届き、ボットは人間の発言にも答える。
+  会議サーバーは人間の代わりには話さない・投票しない。
+- 投票：ホットバーのアイテム（番号 1〜8 が各プレイヤー、スキップは別のスロット）を選んで右クリック。
+- `--realtime` を付けると、ボットが考えている間も止まらずに進む（付けないとボットの番を待つので遅く感じる）。
+
+**しくみと注意**
+
+- データパックの関数のうち、枠の名前を書いてあるもの（start・assign・meeting_vote_setup など）を、試合の前に
+  あなたの名前へ書き換える。次の試合の始めに必ず元に戻す（`[Human] 前の試合の人間の名前…を…戻した` と出る）。
+- 記録係は人間の目からは記録できないので、人間の `history.md` は空のまま。人間のキルは犯人が「不明」になることがある。
+- ログ（チャット・記録）にはアカウント名が残る。人に渡すときは気をつける。
+
 ## 付録 A：VM を一から作り直すとき（済んでいる作業の記録）
 
 1. Proxmox で Ubuntu 24.04 の VM を作り、Docker を入れる（途中で `dpkg was interrupted` と出たら
@@ -385,7 +429,7 @@ git pull origin claude/gracious-edison-xauiq1
 コンテナにファイルを入れる（`scripts/deploy.sh` の `FILES` と同じ一覧）。
 
 ```powershell
-foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "mineland/aria/cost.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "mineland/aria/cost.py", "mineland/aria/human_play.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
 ```
 
 入ったかを確かめる（`3` と出れば OK）。

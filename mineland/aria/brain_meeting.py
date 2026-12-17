@@ -415,13 +415,19 @@ class BrainBridge:
 
 def install_brain(agents: list, url: str, run_id: str, history_root: str, recording_env: Any = None,
                   options: Optional[dict] = None, timeout_speak: float = 90.0, timeout_vote: float = 90.0,
-                  adapter: Any = _Adapter) -> Optional[BrainBridge]:
-    """agents の会議・投票を会議サーバーに任せる。サーバーにつながらなければ何もしない（Aria のまま）"""
+                  adapter: Any = _Adapter, humans: Optional[list] = None) -> Optional[BrainBridge]:
+    """agents の会議・投票を会議サーバーに任せる。サーバーにつながらなければ何もしない（Aria のまま）。
+    humans（[{"name", "role"}]）は人間のプレイヤー（--human-name）。会議サーバーはプレイヤーとして数え、
+    チャットの発言は記録に入れるが、代わりに話したり投票したりはしない（options.humans）"""
     client = BrainClient(url, run_id, timeout_speak, timeout_vote)
     if not client.health():
         _log(f"会議サーバー（{url}）につながらないので、会議は Aria のまま行う")
         return None
     players = [{"name": a.bot_name, "role": a.role} for a in agents]
+    humans = [dict(h) for h in (humans or [])]
+    if humans:
+        players += humans
+        options = dict(options or {}, humans=[h["name"] for h in humans])
     model = model_spec_from(getattr(agents[0], "meeting_module", None)) if agents else None
     client.start(history_root, players, model, options)
     bridge = BrainBridge(client, adapter, players=[p["name"] for p in players])

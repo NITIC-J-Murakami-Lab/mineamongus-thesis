@@ -118,6 +118,9 @@ class GameOptions(BaseModel):
     free_quiet_end: bool = True    # 全員が最新の発言を見て「今は言うことがない」と決めたら、時間の前でも投票へ
     # 信頼度（mineland/aria/trust_store.py）。false なら以前の update_belief（疑い 0.0〜1.0）を使う
     trust: bool = True
+    # 人間のプレイヤー（試合側の --human-name）。プレイヤーとして数え、チャットの発言は会議の記録に入れるが、
+    # このサーバーは代わりに話さない・投票しない・信頼度を聞かない
+    humans: list[str] = Field(default_factory=list)
 
     def floor_rules(self) -> "core.FloorRules":
         return core.FloorRules(nominate_bonus=self.floor_nominate_bonus, repeat_penalty=self.floor_repeat_penalty,
@@ -399,6 +402,8 @@ def get_game(st: MeetingState) -> Game:
         raise HTTPException(404, f"試合 {st.run_id} は /game/start されていない")
     if st.agent and st.agent not in g.roles:
         raise HTTPException(400, f"{st.agent} はこの試合のプレイヤーではない")
+    if st.agent and st.agent in g.opts.humans:
+        raise HTTPException(400, f"{st.agent} は人間のプレイヤーなので、このサーバーは代わりに話さない・投票しない")
     return g
 
 
@@ -591,7 +596,7 @@ def start_trust(g: Game, st: MeetingState) -> None:
         g.trust_started.add(m.no)
         t0 = time.time()
         alive = [p for p in (st.alive or [x for x in g.players if x not in st.dead and x not in st.ejected])
-                 if p in g.roles]
+                 if p in g.roles and p not in g.opts.humans]
         dead = [p for p in st.dead if p not in st.ejected]
         situation = (f"会議{m.no}が始まった（tick {st.tick}）。"
                      + (f"{st.reporter} が{' ' + st.body_room + ' で' if st.body_room else ''} {st.body} の死体を通報した。"
@@ -724,7 +729,7 @@ def floor(st: MeetingState) -> FloorResponse:
     with g.floor_lock:
         m = g.meeting_for(st)
         alive = [p for p in (st.alive or [x for x in g.players if x not in st.dead and x not in st.ejected])
-                 if p in g.roles]
+                 if p in g.roles and p not in g.opts.humans]
         f = m.floor
         if not f:  # この会議の最初の呼び出し。最初の一巡の順番を決める（通報者が先、あとは会議ごとに決まった乱数）
             rest = sorted(p for p in alive if p != st.reporter)
@@ -913,7 +918,7 @@ def free(st: MeetingState) -> FreeResponse:
     g = get_game(st)
     m = g.meeting_for(st)
     alive = [p for p in (st.alive or [x for x in g.players if x not in st.dead and x not in st.ejected])
-             if p in g.roles]
+             if p in g.roles and p not in g.opts.humans]
     with g.floor_lock:
         ff = m.free
         if ff is None:

@@ -261,6 +261,14 @@ def parse_arguments():
                         help="探索中の信頼度（0〜100）を記録しない。mineland/aria/trust.py を参照")
     parser.add_argument("--trust-interval", type=int, default=600,
                         help="探索中、同じ人の信頼度を見直すのはこの tick に1回まで")
+    parser.add_argument("--human-name", type=str, default=None,
+                        help="人間が 1 人まざって遊ぶ（実験には使わない）。Minecraft のアカウント名。"
+                             "--human-slot の枠をこの名前に差し替え、ボットはほかの 7 人だけ立てる（mineland/aria/human_play.py）")
+    parser.add_argument("--human-slot", type=str, default="Steve", help="人間が使う枠（色・スロット・立ち位置）")
+    parser.add_argument("--human-role", choices=["random", "crewmate", "imposter"], default="random",
+                        help="人間の役職（random ならくじのまま）")
+    parser.add_argument("--human-wait-sec", type=float, default=0.0,
+                        help="人間がサーバーに入るのを待つ秒数。0 なら、入ってから Enter を押すまで待つ")
     parser.add_argument("--wander", action="store_true",
                         help="LLM を使わず、全員を WanderAgent（歩き回るだけ）にする")
     parser.add_argument("--meeting", choices=["aria", "brain"], default="aria",
@@ -375,6 +383,20 @@ def load_personal_message(agent_name, task_id):
         return None
 
 
+# ── 人間がまざる（--human-name）：前の試合で人間の名前に変えたデータパックを、まず元の名前に戻す（毎試合） ──
+from mineland.aria import human_play as _human  # noqa: E402
+_FUNCS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", game_timing.FUNCTIONS_REL)
+_restored = _human.restore_datapack(_FUNCS_DIR)
+if _restored:
+    print(f"[Human] 前の試合の人間の名前（{_restored['name']}）を、データパックの {len(_restored['files'])} ファイルで "
+          f"{_restored['slot']} に戻した")
+HUMAN = None
+if args.human_name:
+    _err = _human.check_name(args.human_name, args.human_slot, [c["name"] for c in CHARACTERS])
+    if _err:
+        raise SystemExit(f"[Human] {_err}")
+    HUMAN = {"name": args.human_name, "slot": args.human_slot}
+
 # ── 役職のくじ（既定。--fixed-roles なら公式の James・Olivia）：personal message・タスク・データパックより先に決める ──
 from mineland.aria import roles as _roles  # noqa: E402
 if not args.fixed_roles:
@@ -384,6 +406,9 @@ if not args.fixed_roles:
     print(f"[Roles] くじ（seed {args.role_seed}）：{_roles.describe(CHARACTERS)}")
 else:
     print(f"[Roles] 公式の配役のまま（--fixed-roles）：{_roles.describe(CHARACTERS)}")
+if HUMAN and args.human_role != "random":
+    CHARACTERS = _human.force_role(CHARACTERS, HUMAN["slot"], args.human_role, seed=args.role_seed)
+    print(f"[Human] 人間（{HUMAN['slot']} の枠）の役職を {args.human_role} にした：{_roles.describe(CHARACTERS)}")
 PERSONAL_BASE = _roles.personal_messages(CHARACTERS, lambda n: load_personal_message(n, args.task))
 
 # ── クルーのタスクの割り当て（--crew-tasks）：personal message を作る前に決める ──
@@ -655,9 +680,30 @@ print("[Sight] 見え方の判定：" + ("公式のまま（向きの南北が�
                                if args.official_sight else "直した版（向き・死体の高さ 2.0・raycast の例外は見えない扱い）")
       + "／4 ブロック以内の死体は向きを問わない：" + ("入れない" if args.no_near_corpse else "入れる"))
 
+# ── 人間がまざる：役職・タスク・時間の書き換えを元の名前で済ませたあとに、枠の名前を人間の名前に差し替える ──
+if HUMAN:
+    _slot, _hname = HUMAN["slot"], HUMAN["name"]
+    _hfiles = _human.patch_datapack(_FUNCS_DIR, _slot, _hname)
+    print(f"[Human] データパックの {len(_hfiles)} ファイルで {_slot} を {_hname} にした（{', '.join(_hfiles)}）")
+    _htasks = (CREW_TASKS or {}).get(_slot) or (IMPOSTER_FAKES or {}).get(_slot)
+    _hfake = not (CREW_TASKS or {}).get(_slot)
+    CHARACTERS = _human.swap_characters(CHARACTERS, _slot, _hname)
+    PLAYER_ID_MAP = _human.swap_keys(PLAYER_ID_MAP, _slot, _hname)
+    CREW_TASKS = _human.swap_keys(CREW_TASKS, _slot, _hname)
+    IMPOSTER_FAKES = _human.swap_keys(IMPOSTER_FAKES, _slot, _hname)
+    PERSONAL_BASE = {k: _human.swap_text(v, _slot, _hname) for k, v in PERSONAL_BASE.items()}
+    HUMAN["role"] = next(c["role"] for c in CHARACTERS if c["name"] == _hname)
+    _places = {}
+    for _t in (_htasks or []):
+        _xyz = TASK_LOCATIONS.get(int(_t))
+        _places[int(_t)] = (f"{crew_tasks._room(_xyz) or '?'} {_xyz[0]},{_xyz[1]},{_xyz[2]}" if _xyz else None)
+    HUMAN["intro"] = _human.intro_lines(_hname, _slot, CHARACTERS, _htasks, _places, fake=_hfake)
+    # ボットは人間の枠を除いた 7 人だけ立てる
+    agents_config_raw = [c for c in agents_config_raw if c["name"] != _slot]
+
 mland = mineland.make(
     task_id=task_id,
-    agents_count=len(CHARACTERS),
+    agents_count=len(agents_config_raw),
     agents_config=agents_config_raw,
     world_type="amongus_2im",
     headless=False,
@@ -678,6 +724,9 @@ print(f"  Initializing Aria Agents (preset={args.preset})")
 print(f"{'='*60}")
 
 for i, char in enumerate(CHARACTERS):
+    if HUMAN and char["name"] == HUMAN["name"]:
+        print(f"  {char['name']:10s} ({char['role']:10s}): 人間（{HUMAN['slot']} の枠）")
+        continue
     if args.wander:  # LLM を使わず、歩き回るだけ
         from mineland.aria.wander_agent import WanderAgent
         agent = WanderAgent(char["name"], char["role"])
@@ -729,10 +778,26 @@ print(f"\n  Total: {len(agents)} Aria agents initialized\n")
 # Reset environment
 # ──────────────────────────────────────────────────────────────
 
+if HUMAN:
+    print(f"\n{'='*60}\n  [Human] Minecraft Java 版 1.19 で <VM の IP>:25565 に {HUMAN['name']} で入ってください")
+    for _line in HUMAN["intro"]:
+        print(f"  {_line}")
+    if args.human_wait_sec > 0 or not sys.stdin.isatty():
+        _w = args.human_wait_sec or 60.0
+        print(f"  {_w:g} 秒待ってから試合を始める\n{'='*60}", flush=True)
+        time.sleep(_w)
+    else:
+        input(f"  入ったら Enter を押すと試合が始まる\n{'='*60}\n")
+
 obs = mland.reset()
 agents_count = len(obs)
 agents_name = [obs[i]["name"] for i in range(agents_count)]
 active_agents = min(agents_count, len(agents))
+ROLE_OF = {c["name"]: c["role"] for c in CHARACTERS}   # ボットの番号（agents_name の順）と CHARACTERS の順はずれうる（人間がまざるとき）
+if HUMAN and getattr(mland, "server_manager", None) is not None:
+    for _cmd in _human.tellraw_commands(HUMAN["name"], HUMAN["intro"]):
+        mland.server_manager.execute(_cmd)
+    print(f"[Human] {HUMAN['name']} に役職とタスクをゲームの中で知らせた")
 
 # ── 記録係：各エージェントの行動履歴を <ログ>/history/agents/<名前>/history.md に追記する ──
 from mineland.aria.recorder import RecordingEnv, RunHistory
@@ -921,6 +986,7 @@ if args.meeting == "brain" and not args.wander:
     brain_bridge = install_brain(
         agents[:active_agents], url=args.brain_url,
         run_id=os.path.basename(os.path.normpath(log_base_dir)), history_root=history_dir, recording_env=mland,
+        humans=[{"name": HUMAN["name"], "role": HUMAN["role"]}] if HUMAN else None,
         options={"crew_style": args.brain_crew_style, "imposter_style": args.brain_imposter_style,
                  "tips_dir": os.path.abspath(args.brain_tips_dir) if args.brain_tips_dir else None,
                  "tips_version": args.brain_tips_version,
@@ -1288,7 +1354,7 @@ def _obs_tick(o):
 def _async_explore_step(step_i):
     """--async-steps の探索の1ステップ（5 tick）。コードが動いている人は RESUME、終わった人だけが考える"""
     global event, done, task_info  # obs と code_info は中身を入れ替える
-    active = [agent_alive.get(agents_name[i], True) or CHARACTERS[i]["role"] == "crewmate"
+    active = [agent_alive.get(agents_name[i], True) or ROLE_OF.get(agents_name[i]) == "crewmate"
               for i in range(active_agents)]
     async_stepper.collect(obs)  # 直前の step() の観測のイベント（まだ誰も run() に渡していない）をためる
     chosen = async_stepper.choose(obs, code_info, active)
@@ -1324,7 +1390,7 @@ def _async_explore_step(step_i):
 def _realtime_explore_step(step_i):
     """--realtime の探索の1ステップ。run() を裏で走らせ、考え終わった人の行動だけを送って、待たずに step() する"""
     global event, done, task_info
-    active = [agent_alive.get(agents_name[i], True) or CHARACTERS[i]["role"] == "crewmate"
+    active = [agent_alive.get(agents_name[i], True) or ROLE_OF.get(agents_name[i]) == "crewmate"
               for i in range(active_agents)]
     async_stepper.collect(obs)
     chosen = async_stepper.choose(obs, code_info, active)  # 裏で考え中の人は選ばない
@@ -1558,7 +1624,7 @@ try:
                     for idx in range(active_agents):
                         name = agents_name[idx]
                         alive = agent_alive.get(name, True)
-                        is_crewmate = CHARACTERS[idx]["role"] == "crewmate"
+                        is_crewmate = ROLE_OF.get(agents_name[idx]) == "crewmate"
                         if alive or is_crewmate:
                             future = executor.submit(
                                 run_agent_reasoning, idx, step_i, obs, code_info, done, task_info
@@ -1591,7 +1657,7 @@ try:
                          if isinstance(new_ci[idx], dict)
                          else getattr(new_ci[idx], "is_running", False))
                         for idx in range(active_agents)
-                        if agent_alive.get(agents_name[idx], True) or CHARACTERS[idx]["role"] == "crewmate"
+                        if agent_alive.get(agents_name[idx], True) or ROLE_OF.get(agents_name[idx]) == "crewmate"
                     )
                     if not still_running:
                         break
@@ -1819,7 +1885,9 @@ finally:
                             "meeting": args.meeting if not args.wander else "none",
                             "brain": ({"connected": brain_bridge is not None,
                                        "fallbacks": dict(getattr(brain_bridge, "fallback_kinds", {}) or {})}
-                                      if args.meeting == "brain" and not args.wander else None)},
+                                      if args.meeting == "brain" and not args.wander else None),
+                            # 人間がまざった試合（実験の集計からは除く）
+                            "human": ({k: HUMAN[k] for k in ("name", "slot", "role")} if HUMAN else None)},
                            _f, ensure_ascii=False, indent=1)
         except Exception as _e:
             print(f"[Result] result.json を書けなかった（{type(_e).__name__}: {_e}）")

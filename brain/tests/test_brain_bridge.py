@@ -260,3 +260,37 @@ def test_free_poll_returns_speeches_until_done(server, tmp_path):
     assert r["done"] and r["reason"]
     bridge.client.url = "http://127.0.0.1:9"
     assert bridge.free_poll(builder(), "James") is None and bridge.fallbacks == 1
+
+
+# ── 人間がまざる（--human-name） ─────────────────────────────
+def test_human_player_is_heard_but_not_played(server, tmp_path):
+    import time
+    meeting_server.GAMES.clear()
+    root = tmp_path / "history"
+    agents = [aria(n, r) for n, r in PLAYERS if n != "Steve"]
+    bridge = bm.install_brain(agents, server, "gh", str(root), adapter=Adapter, humans=[{"name": "Steve", "role": "crewmate"}],
+                              options={"floor": "free", "free_time": 20, "free_cooldown": 1})
+    g = meeting_server.GAMES["gh"]
+    assert g.opts.humans == ["Steve"] and g.roles["Steve"] == "crewmate"
+    assert "Steve" in bridge.players                    # 人間の発言もチャットから拾う
+    log, tick, r, spoke = ["<Steve> 私は Reactor にいて、Jason を見た"], 5000, None, []
+    for _ in range(300):
+        sb = builder(log=log)
+        sb.get_tick = lambda t=tick: t
+        r = bridge.free_poll(sb, "James")
+        for m in r["messages"]:
+            spoke.append(m["speaker"])
+            log.append(f"<{m['speaker']}> {m['message']}")
+        if r["done"]:
+            break
+        tick += 10
+        time.sleep(0.02)
+    assert r["done"] and spoke and "Steve" not in spoke   # 会議サーバーは人間の代わりに話さない
+    master = (root / "system" / "brain" / "meetings_master.md").read_text(encoding="utf-8")
+    assert "Steve | 私は Reactor にいて、Jason を見た" in master
+    t = root / "agents" / "Steve" / "trust.jsonl"
+    assert not t.exists() or not t.read_text(encoding="utf-8").strip()   # 人間には信頼度も聞かない
+    # 人間の番として speak・vote を頼まれても断る
+    st = bridge.state_for("Steve", builder())
+    with pytest.raises(Exception):
+        bridge.client.speak(st)
