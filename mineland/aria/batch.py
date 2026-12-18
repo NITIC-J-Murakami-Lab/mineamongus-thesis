@@ -287,15 +287,16 @@ def summarize(rows: Sequence[Dict[str, Any]], max_aria: int = 0) -> str:
     by: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
         by.setdefault(group_key(r), []).append(r)
-    lines = ["| 条件 | 試合（使えた / 全部） | インポスターの勝率 | 追放のうちインポスター | クルーの票のうちインポスター | "
-             "クルーの票のスキップ | 勝ち方（キル・時間切れ / タスク / 追放） | キル（中央値） | 長さ tick（中央値） | 自分で通報 | "
-             "費用（全部の試合） |",
-             "|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines = ["| 条件 | 試合（使えた / 全部） | インポスターの勝率 | 追放のうちインポスター | 誤追放（追放のうちクルー） | "
+             "クルーの票のうちインポスター | クルーの票のスキップ | 勝ち方（キル・時間切れ / タスク / 追放） | キル（中央値） | "
+             "長さ tick（中央値） | 自分で通報 | 費用（全部の試合） |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for cond, rs in sorted(by.items()):
         ok = [r for r in rs if usable(r, max_aria)]
         imp_win = sum(1 for r in ok if r["winner"] == "imposter")
         ej = sum(r["ejections"] for r in ok)
         ej_imp = sum(r["imposters_ejected"] for r in ok)
+        ej_crew = sum(r["crew_ejected"] for r in ok)
         cv = sum(r["crew_votes"] for r in ok)
         cv_imp = sum(r["crew_votes_on_imposter"] for r in ok)
         cv_skip = sum(r["crew_votes_skip"] for r in ok)
@@ -304,7 +305,7 @@ def summarize(rows: Sequence[Dict[str, Any]], max_aria: int = 0) -> str:
         how = "{} / {} / {}".format(sum(1 for r in ok if r["win_by"] in ("imposter", "timeout")),
                                     sum(1 for r in ok if r["win_by"] == "task"),
                                     sum(1 for r in ok if r["win_by"] == "vote"))
-        lines.append(f"| {cond} | {len(ok)} / {len(rs)} | {_pct(imp_win, len(ok))} | {_pct(ej_imp, ej)} | "
+        lines.append(f"| {cond} | {len(ok)} / {len(rs)} | {_pct(imp_win, len(ok))} | {_pct(ej_imp, ej)} | {_pct(ej_crew, ej)} | "
                      f"{_pct(cv_imp, cv)} | {_pct(cv_skip, cv)} | {how} | {_med(r['kills'] for r in ok)} | "
                      f"{_med(r['final_tick'] for r in ok)} | {_pct(selfr, rep)} | {_money(r.get('cost_total') for r in rs)} |")
     bad = [(r, exclusion(r, max_aria)) for r in rows if exclusion(r, max_aria)]
@@ -345,6 +346,12 @@ def _bootstrap(pairs: Sequence[tuple], stat, n_boot: int = 10000, seed: int = 0)
 def _vote_rate(rows: Sequence[Dict[str, Any]]) -> Optional[float]:
     n = sum(r["crew_votes"] for r in rows)
     return sum(r["crew_votes_on_imposter"] for r in rows) / n if n else None
+
+
+def _misejection_rate(rows: Sequence[Dict[str, Any]]) -> Optional[float]:
+    """誤追放の割合：追放した人のうちクルーだった割合（追放が 0 なら None）"""
+    n = sum(r.get("ejections") or 0 for r in rows)
+    return sum(r.get("crew_ejected") or 0 for r in rows) / n if n else None
 
 
 def pair_rows(rows: Sequence[Dict[str, Any]], a: str, b: str, max_aria: int = 0):
@@ -388,6 +395,16 @@ def compare(rows: Sequence[Dict[str, Any]], a: str, b: str, max_aria: int = 0) -
         vci = _bootstrap(pairs, vstat)
         lines.append(f"| クルーの票のうちインポスター | {va * 100:.0f}% | {vb * 100:.0f}% | {(va - vb) * 100:+.1f} 点 | "
                      + (f"{vci[0] * 100:+.1f}〜{vci[1] * 100:+.1f} 点" if vci else "-") + " | - |")
+    ma, mb = _misejection_rate([x for x, _ in pairs]), _misejection_rate([y for _, y in pairs])
+    if ma is not None and mb is not None:
+        def mstat(ps):
+            x, y = _misejection_rate([p[0] for p in ps]), _misejection_rate([p[1] for p in ps])
+            return None if x is None or y is None else x - y
+        mci = _bootstrap(pairs, mstat)
+        ea, eb = sum(x.get("ejections") or 0 for x, _ in pairs), sum(y.get("ejections") or 0 for _, y in pairs)
+        lines.append(f"| 誤追放（追放のうちクルー） | {ma * 100:.0f}%（追放 {ea}） | {mb * 100:.0f}%（追放 {eb}） | "
+                     f"{(ma - mb) * 100:+.1f} 点 | "
+                     + (f"{mci[0] * 100:+.1f}〜{mci[1] * 100:+.1f} 点" if mci else "-") + " | - |")
     notes = []
     if info["dropped"]:
         notes.append(f"どちらかが使えない組 {info['dropped']} 組を外した")

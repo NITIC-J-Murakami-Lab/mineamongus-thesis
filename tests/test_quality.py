@@ -145,3 +145,21 @@ def test_max_cost_stops_batch(costly):
     # 続きから回しても、上限に達していれば始めない
     run_batch.main(["--name", "c", "--condition", "parity", "--games", "10", "--rest-sec", "0", "--max-cost", "1.0"])
     assert len(list(out.glob("game_*"))) == 3
+
+
+# ── 誤追放（追放した人のうちクルーだった割合） ──
+def test_misejection_in_summary_and_compare():
+    def row(cond, seed, ej, crew):
+        return dict(_row(cond, seed, 1), ejections=ej, crew_ejected=crew, imposters_ejected=ej - crew,
+                    win_by="imposter", kills=2, final_tick=10000, reports=1, reports_by_imposter=1,
+                    crew_votes_skip=0)
+    # parity：追放 5 のうちクルー 4。official：追放 4 のうちクルー 1
+    rows = [row("parity", 1, 2, 2), row("parity", 2, 2, 1), row("parity", 3, 1, 1),
+            row("official", 1, 2, 0), row("official", 2, 1, 1), row("official", 3, 1, 0)]
+    assert batch._misejection_rate(rows[:3]) == 0.8
+    assert batch._misejection_rate([row("parity", 9, 0, 0)]) is None          # 追放がなければ出さない
+    text = batch.summarize(rows)
+    assert "誤追放（追放のうちクルー）" in text.splitlines()[0]
+    assert f"| {batch._pct(1, 5)} | {batch._pct(4, 5)} |" in text                  # 追放のうちインポスター・誤追放
+    cmp = batch.compare(rows, "parity", "official")
+    assert "| 誤追放（追放のうちクルー） | 80%（追放 5） | 25%（追放 4） | +55.0 点 |" in cmp
