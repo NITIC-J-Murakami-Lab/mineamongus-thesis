@@ -19,7 +19,7 @@ VM で、リポジトリのフォルダから実行する。
 cd ~/mineamongus-thesis && git pull && bash scripts/deploy.sh
 ```
 
-最後に `[mineamongus2] 37 個入った（<コミット>）` と出れば OK。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
+最後に `[mineamongus2] 41 個入った（<コミット>）` と出れば OK（`brain/prompts/` のファイルが増えると数も増える）。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
 
 - `brain/core.py` と `brain/meeting_server.py` も入れ替わるので、会議サーバー（③）を立てているときは、Ctrl+C して立て直す。
 - 試合やバッチを回している最中には入れない（回している試合のファイルが途中で変わる）。終わってから入れる。
@@ -54,6 +54,12 @@ docker exec -it mineamongus2 bash
 
 ```bash
 conda activate deepagents
+```
+
+初めてのときだけ、会議のプロンプトを展開する POML を入れる（Node.js ごと入るので 300MB ほど）。
+
+```bash
+pip install poml
 ```
 
 会議サーバーを起動する。API キーはサーバーが `.env` から自分で読むので、ここで渡さない。
@@ -450,7 +456,13 @@ git pull origin claude/gracious-edison-xauiq1
 コンテナにファイルを入れる（`scripts/deploy.sh` の `FILES` と同じ一覧）。
 
 ```powershell
-foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "mineland/aria/cost.py", "mineland/aria/human_play.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "mineland/aria/recorder/recorder.py", "mineland/aria/recorder/env_wrapper.py", "mineland/aria/recorder/__init__.py", "mineland/aria/trust.py", "mineland/aria/trust_store.py", "brain/try_meeting2.py", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "mineland/aria/cost.py", "mineland/aria/human_play.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "mineland/aria/recorder/recorder.py", "mineland/aria/recorder/env_wrapper.py", "mineland/aria/recorder/__init__.py", "mineland/aria/trust.py", "mineland/aria/trust_store.py", "brain/try_meeting2.py", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py", "brain/prompt_render.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+```
+
+会議のプロンプトのフォルダも入れる。
+
+```powershell
+docker cp brain/prompts/. "mineamongus2:/root/MineLand/brain/prompts"
 ```
 
 入ったかを確かめる（`3` と出れば OK）。
