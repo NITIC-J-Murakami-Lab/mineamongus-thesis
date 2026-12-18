@@ -9,7 +9,8 @@
 brain/prompts/
   README.md            このファイル
   meeting/             会議で LLM に渡すもの（1 ファイル＝1 回の呼び出しの 1 メッセージ）
-    crewmate.poml      発言・投票のターンの system（クルー）
+    crewmate.poml      発言・投票のターンの system（クルー）。今の文面どおり（--check で ✓ になるもの）
+    crewmate_structured.poml  <role> などで見出しを付けた版（比べる実験の候補。今の文面とは一致しない）
     imposter.poml      同（インポスター）
     bid.poml           話したい度の system          ← これから
     bid_user.poml      話したい度の user            ← これから
@@ -62,6 +63,22 @@ python prompt_render.py --check                               # 書いたもの�
 - **`<role>` `<task>` などの意味のあるタグは、英語の見出し（`# Role`）を付ける。** 見出しを LLM に見せたくなければ使わない。
   日本語の見出しは `<section><h>手元の記録</h>…</section>`（`## 手元の記録` になる）。
 - 文の中の `{"want": 整数}` のような JSON はそのまま書ける。
+
+## 意味のあるタグ（`*_structured.poml` で使う）
+
+どれもタグの間に改行・空行が入るので、今の文面とは一致しない。試し展開は `--no-compare` を付ける。
+
+| 書き方 | 出力（⏎ は改行） |
+|---|---|
+| `<role>…</role>` / `<task>…</task>` | `# Role⏎⏎…` / `# Task⏎⏎…` |
+| `<role caption="役割">…</role>` | `# 役割⏎⏎…`（見出しを日本語にできる） |
+| `captionStyle="bold"` / `"plain"` | `**役割:** …` / `役割: …` |
+| `captionStyle="hidden"` | 見出しは消えるが、空行は入る |
+| `captionStyle="hidden" blankLine="false"` | 見出しは消え、改行 1 つだけ入る |
+| `<hint>…</hint>` | `**Hint:** …` |
+| `<output-format>…</output-format>` | `# Output Format⏎⏎…` |
+| `<cp caption="発言のしかた">…</cp>` | `# 発言のしかた⏎⏎…`（好きな見出しの段落） |
+| `<stepwise-instructions><list><item>A</item><item>B</item></list></stepwise-instructions>` | `# Stepwise Instructions⏎⏎- A⏎- B` |
 
 ## 例
 
