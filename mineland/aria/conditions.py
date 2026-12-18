@@ -76,7 +76,7 @@ ITEMS: Tuple[Item, ...] = (
     Item("official_explore", ("--official-explore",), (True, True, True, False), "③",
          "インポスターの巡回（タスクの場所を候補に見せる）"),
     Item("no_follow_watch", ("--no-follow-watch",), (True, True, True, False), "③",
-         "一緒にいた人の記録（同行）を LLM に見せ、history.md に残す"),
+         "一緒にいた人の記録（同行）を LLM に見せ、history.log に残す"),
 )
 
 

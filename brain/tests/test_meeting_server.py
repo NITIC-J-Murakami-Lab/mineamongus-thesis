@@ -33,7 +33,7 @@ def game(tmp_path):
     for n, _ in PLAYERS:  # 記録係が書いたフォルダのつもり
         d = root / "agents" / n
         d.mkdir(parents=True)
-        (d / "history.md").write_text(HISTORY.get(n, "tick 521: ゲームが始まった。Cafeteria にいた\n"), encoding="utf-8")
+        (d / "history.log").write_text(HISTORY.get(n, "tick 521: ゲームが始まった。Cafeteria にいた\n"), encoding="utf-8")
     client = TestClient(meeting_server.app)
     r = client.post("/game/start", json={
         "run_id": "t1", "history_root": str(root),
@@ -66,26 +66,26 @@ def test_speak_reads_own_folder_and_cannot_rewrite_history(game):
     assert body["message"] == "Steve です。記録を確かめた（偽物のモデルの発言）"
     assert body["error"] is None
     d = root / "agents" / "Steve"
-    # 記録係の history.md は書き換えられていない
-    assert (d / "history.md").read_text(encoding="utf-8") == HISTORY["Steve"]
+    # 記録係の history.log は書き換えられていない
+    assert (d / "history.log").read_text(encoding="utf-8") == HISTORY["Steve"]
     # 会議の記録はサーバーが書く
-    assert (d / "meetings.md").read_text(encoding="utf-8").startswith(
-        "# 会議1（tick 5000 開始。Steve が Electrical で Noah の死体を通報）")
+    assert (d / "meetings.log").read_text(encoding="utf-8").startswith(
+        "会議1（tick 5000 開始。Steve が Electrical で Noah の死体を通報）")
     # 信頼度：会議の始め（全員）と、speak のとき（信頼度のない speak はエラーになり、出し直す）
     recs = [json.loads(x) for x in (d / "trust.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [r["when"] for r in recs] == ["meeting_start", "speak"]
     assert recs[1]["meeting"] == 1 and recs[1]["trust"]["James"] == 30 and recs[1]["reasons"]["James"] == "偽物の理由"
     assert "Steve" not in recs[1]["trust"] and set(recs[1]["trust"]) == set(recs[0]["trust"])
-    assert "| James | 30 |" in (d / "trust.md").read_text(encoding="utf-8")
+    assert "\nJames 30（" in (d / "trust.txt").read_text(encoding="utf-8")
     bad = [s for s in turns(root, "Steve")[0]["steps"] if s.get("tool") == "speak"][0]
     assert bad["result"].startswith("エラー：") and "信頼度がない" in bad["result"]
     # 各ターンの中身はエージェントに見えない場所に残る
     t = turns(root, "Steve")[0]
     write_try = [s for s in t["steps"] if s.get("tool") == "write_file"][0]
-    assert write_try["result"] == "Error: permission denied for write on /history.md"
+    assert write_try["result"].startswith("Error: write_file is not a valid tool")   # 書くツールは渡していない
     assert t["speech"] == body["message"]
     assert "（まだ誰も発言していない）" in t["prompt"]
-    assert (d / "players" / "James.md").exists() and (d / "map.md").exists()
+    assert not (d / "players").exists() and (d / "map.txt").exists()
 
 
 def test_chat_is_shared_and_new_speeches_are_notified(game):
@@ -93,8 +93,8 @@ def test_chat_is_shared_and_new_speeches_are_notified(game):
     steve = client.post("/meeting/speak", json=state("Steve")).json()["message"]
     # 試合側のチャットに Steve の発言が届いた状態で James の番
     client.post("/meeting/speak", json=state("James", chat=[("Steve", steve)]))
-    mt = (root / "agents" / "James" / "meetings.md").read_text(encoding="utf-8")
-    assert f"会議1 | 1 | Steve | {steve}" in mt
+    mt = (root / "agents" / "James" / "meetings.log").read_text(encoding="utf-8")
+    assert f"会議1 #1 Steve：{steve}" in mt
     assert "1. Steve：" in turns(root, "James")[0]["prompt"]
     # Steve の2回目の番。前に話してから James が話したことが知らされ、変わっていないファイルは読み直さない
     james = turns(root, "James")[0]["speech"]
@@ -110,7 +110,7 @@ def test_speech_not_yet_in_game_chat_is_kept(game):
     steve = client.post("/meeting/speak", json=state("Steve")).json()["message"]
     # 試合側のチャットにまだ Steve の発言が届いていなくても、会議の記録には残っている
     client.post("/meeting/speak", json=state("Jason", chat=[]))
-    assert f"| Steve | {steve}" in (root / "agents" / "Jason" / "meetings.md").read_text(encoding="utf-8")
+    assert f" Steve：{steve}" in (root / "agents" / "Jason" / "meetings.log").read_text(encoding="utf-8")
 
 
 def test_votes_at_the_same_time(game):
@@ -133,9 +133,9 @@ def test_result_and_second_meeting(game):
     assert client.post("/meeting/result", json={"run_id": "t1", "text": "誰も追放されなかった"}).status_code == 200
     client.post("/meeting/speak", json=state("Steve", meeting=2, reporter="Jason", body="Olivia",
                                              body_room="Admin", chat=[]))
-    mt = (root / "agents" / "Steve" / "meetings.md").read_text(encoding="utf-8")
-    assert "会議1 | 結果 | 誰も追放されなかった" in mt
-    assert "# 会議2（tick 5000 開始。Jason が Admin で Olivia の死体を通報）" in mt
+    mt = (root / "agents" / "Steve" / "meetings.log").read_text(encoding="utf-8")
+    assert "会議1 結果：誰も追放されなかった" in mt
+    assert "会議2（tick 5000 開始。Jason が Admin で Olivia の死体を通報）" in mt
     # 前の会議の会話も覚えている（keep_history）
     assert "会議2・あなた（Steve）の1回目の番" in turns(root, "Steve")[1]["prompt"]
 
@@ -158,10 +158,10 @@ def test_meetings_md_has_only_player_speeches_once(game):
             ("Server", "Set [meeting_timer] to 120"), ("James", long[:half]), ("James", long[:half]),
             ("James", long[half:])]
     client.post("/meeting/speak", json=state("Jason", chat=chat))
-    md = (root / "agents" / "Jason" / "meetings.md").read_text(encoding="utf-8")
+    md = (root / "agents" / "Jason" / "meetings.log").read_text(encoding="utf-8")
     assert md.count("O2 で死体を見た") == 1
     assert "SERVER" not in md and "meeting_timer" not in md
-    assert f"会議1 | 2 | James | {long}" in md
+    assert f"会議1 #2 James：{long}" in md
 
 
 def test_long_speech_is_recorded_once_after_it_reaches_the_chat(game):
@@ -170,8 +170,8 @@ def test_long_speech_is_recorded_once_after_it_reaches_the_chat(game):
     # 試合側では、分けて流した発言が届く（区切りの空白は消えることがある）
     parts = [steve[: len(steve) // 2].rstrip(), steve[len(steve) // 2:].lstrip()]
     client.post("/meeting/speak", json=state("Jason", chat=[("Steve", p) for p in parts]))
-    md = (root / "agents" / "Jason" / "meetings.md").read_text(encoding="utf-8")
-    assert md.count("| Steve |") == 1
+    md = (root / "agents" / "Jason" / "meetings.log").read_text(encoding="utf-8")
+    assert md.count(" Steve：") == 1
 
 
 def test_extremely_long_speech_is_cut():
@@ -241,8 +241,8 @@ def test_floor_last_call_before_ending(game, monkeypatch):
         "run_id": "t1", "history_root": str(root), "players": [{"name": n, "role": r} for n, r in PLAYERS],
         "options": {"floor": "bid", "floor_max_total": 8, "floor_max_per_player": 3, "floor_nominate_bonus": 0},
     })
-    (root / "agents" / "Jason" / "history.md").write_text(
-        "| tick | 場所 | 種類 | 内容 |\n|---|---|---|---|\n| 3321 | Storage | 目撃 | Storage にいる Noah を見た |\n",
+    (root / "agents" / "Jason" / "history.log").write_text(
+        "3321 [Storage] 目撃：Storage にいる Noah を見た\n",
         encoding="utf-8")
     seen = []
 
@@ -340,7 +340,7 @@ def test_free_ends_on_time_and_keeps_cooldown(game, monkeypatch):
     assert all(x["tick"] < 5000 + 200 for x in speaks)                   # 時間切れの後の発言は流さない
     md = (root / "system" / "brain" / "meetings_master.md").read_text(encoding="utf-8")
     # 偽物のモデルは毎回同じ文なので、同じ人が続けて話すと1つにまとまることがある
-    assert all(f"| {p} | {p} です。" in md for p in ALIVE) and md.count("偽物のモデルの発言") <= len(got)
+    assert all(f" {p}：{p} です。" in md for p in ALIVE) and md.count("偽物のモデルの発言") <= len(got)
 
 
 def test_free_ends_early_when_everyone_is_quiet(game, monkeypatch):
@@ -424,7 +424,7 @@ def test_game_uses_fixed_tips_version(tmp_path):
     root = tmp_path / "history"
     for n, _ in PLAYERS:
         (root / "agents" / n).mkdir(parents=True)
-        (root / "agents" / n / "history.md").write_text("tick 1: はじまり\n", encoding="utf-8")
+        (root / "agents" / n / "history.log").write_text("tick 1: はじまり\n", encoding="utf-8")
     for run_id, ver, want in (("latest", None, 2), ("fixed", 0, 0)):
         r = client.post("/game/start", json={"run_id": run_id, "history_root": str(root),
                                              "players": [{"name": n, "role": r} for n, r in PLAYERS],

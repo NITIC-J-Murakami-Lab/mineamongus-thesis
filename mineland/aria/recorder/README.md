@@ -1,7 +1,7 @@
 # recorder — 探索中の行動履歴を記録する
 
 MineAmongUs の試合中に、各エージェントの行動と目撃を日本語の1行ずつにして、
-エージェントごとのフォルダ（`agents/<名前>/history.md`）に追記していく。
+エージェントごとのフォルダ（`agents/<名前>/history.log`）に書いていく。
 会議のエージェント（brain 側の deepagents）は、このフォルダを `/` として読む。
 
 LLM は使わない。観測（`AmongUsGameState`）を前の観測と比べるだけ。
@@ -30,8 +30,8 @@ mland = RecordingEnv(mland, history, names=agents_name, agents=agents)
 
 ```
 <run_dir>/
-  agents/<名前>/history.md       本人の行動と目撃（本人だけが読む）
-  system/<名前>/history.jsonl    history.md と同じ行を、種類（kind）とデータ付きで
+  agents/<名前>/history.log      本人の行動と目撃（本人だけが読む。1行1件）
+  system/<名前>/history.jsonl    history.log の元の行を、種類（kind）とデータ付きで
   system/<名前>/intent.jsonl     モード（_last_mode）の移り変わり
   system/<名前>/plans.jsonl      プランナーの判断ごとの記録（公式の planner._history をそのまま。mode、target、reasoning、
                                  short_term_plan、source＝llm か rule か。階層型なら long_term_plan なども）
@@ -49,48 +49,45 @@ mland = RecordingEnv(mland, history, names=agents_name, agents=agents)
 
 `system/` はエージェントにも人間の参加者にも見せない。分析と、嘘の判定（発言と事実の比較）に使う。
 
-### history.md の例
+### history.log の例
 
-`history.md` は「tick ｜ 場所 ｜ 種類 ｜ 内容」の4列の表（Markdown の表）。
+`history.log` は1行1件のテキスト：「tick [場所] 種類：内容」（見出しの行はない。以前は Markdown の表の history.md だった）。
 「場所」は、キル・タスクならその出来事の場所、会議中は「会議」、ほかは自分のいた場所（離れた所の死体が見えたときも、自分のいた場所。死体の場所は文に書く）。
-「種類」は決まった日本語の言葉なので、`grep "| キル |"` や `grep "| 目撃 |"` で絞り込める。
-内容の文の中の `|` は全角の `｜` に置き換える。
+「種類」は決まった日本語の言葉なので、`grep " キル："` や `grep " 目撃："` で絞り込める。
 
 ```
-| tick | 場所 | 種類 | 内容 |
-|---|---|---|---|
-| 521 | Cafeteria | スタート | ゲームが始まった。Cafeteria にいた。Jason と Steve がいた |
-| 900 | Cafeteria | タスク開始 | Cafeteria でタスクを始めた |
-| 2050 | Storage | 移動 | Cafeteria から Hallway を通って Storage に入った。入ったときには誰も見えなかった |
-| 2080〜2380 | Storage | 目撃 | Storage で James を見た。Storage の外の Hallway の方へ移動していった |
-| 2200〜2230 | Cafeteria の外の Hallway | 目撃 | Cafeteria の外の Hallway にいる Michael を見た |
-| 5744 | 会議 | 会議開始 | 会議1が始まった（Steve が Michael の死体を通報） |
-| 5969 | Communications | キル | tick 5430 ごろ、Communications で Noah をキルした |
+521 [Cafeteria] スタート：ゲームが始まった。Cafeteria にいた。Jason と Steve がいた（900 まで見えていた）
+900 [Cafeteria] タスク開始：Cafeteria でタスクを始めた
+2050 [Storage] 移動：Cafeteria から Hallway を通って Storage に入った。入ったときには誰も見えなかった
+2080〜2380 [Storage] 目撃：Storage で James を見た。Storage の外の Hallway の方へ移動していった
+2200〜2230 [Cafeteria の外の Hallway] 目撃：Cafeteria の外の Hallway にいる Michael を見た
+5744 [会議] 会議開始：会議1が始まった（Steve が Michael の死体を通報）
+5969 [Communications] キル：tick 5430 ごろ、Communications で Noah をキルした
 ```
 
-history.md では、同じ人の「目撃」と「見失った」を1行にまとめる（`store.render_history`）。
+history.log では、同じ人の「目撃」と「見失った」を1行にまとめる（`store.render_history`）。
 - tick の列は「見えはじめ〜最後に見えた」。まだ見えている人は「見えはじめ〜」で、文の後ろに「（まだ見えている）」
 - 見失った行の「どこへ行ったか」「とどまっていた」は、目撃の行の文の後ろに足す
 - 部屋に入った行・スタートの行の「〜がいた」には、後ろに「（648 まで見えていた）」のように見えていた間を足す
 - 同じ場所の同じ人が、見えなくなってから 3 秒（60 tick）以内にまた見えたら、同じ目撃の続きにする
 - 対応する目撃がない見失った行は、そのまま残す
 
-history.md は行が増えるたびに history.jsonl の行から作り直す（一時ファイルから置き換える）。
+history.log は行が増えるたびに history.jsonl の行から作り直す（一時ファイルから置き換える）。
 「見失った」と書かずに目撃を忘れるとき（自分が部屋を移った・会議・テレポート・キル・死体）は、
-目撃の終わりを `seen_end`（history.md の行にはしない）として history.jsonl に残し、tick の列の終わりに使う。
+目撃の終わりを `seen_end`（history.log の行にはしない）として history.jsonl に残し、tick の列の終わりに使う。
 game16 の 3 試合と game13〜15 の記録で作り直すと、行は 33%、文字は 29% 減った。
 
 テストや分析では、`system/<名前>/history.jsonl` に元の行（`kind` は英語、`place` つき。まとめる前）がある。
 
 ### 記録する行（`kind`）
 
-| kind | 種類（history.md） | 内容 |
+| kind | 種類（history.log） | 内容 |
 |---|---|---|
 | `start` | スタート | スタートした部屋と、そこにいた人（待機場所からのテレポートを待ってから書く） |
 | `teleport` | テレポート | 試合中にテレポートで移された |
 | `move` | 移動 | 部屋に入った（どこから・Hallway を通ったか・中にいた人） |
-| `seen` / `lost` | 目撃 / 見失った | 人が見えた／見えなくなった（どこからどこへ行ったか、とどまっていたか）。history.md では1行にまとめる |
-| `seen_end` | （history.md には出さない） | 「見失った」と書かずに目撃を忘れたとき（自分が部屋を移った・会議・テレポート・キル・死体）の、最後に見えた tick |
+| `seen` / `lost` | 目撃 / 見失った | 人が見えた／見えなくなった（どこからどこへ行ったか、とどまっていたか）。history.log では1行にまとめる |
+| `seen_end` | （history.log には出さない） | 「見失った」と書かずに目撃を忘れたとき（自分が部屋を移った・会議・テレポート・キル・死体）の、最後に見えた tick |
 | `mission_start` / `mission_done` / `mission_stop` | タスク開始 / タスク完了 / タスク中断 | タスクの開始・完了・中断（クルー。`doing_mission` の変化で判定。タスクの番号は文に書かない） |
 | `fake_mission_start` / `fake_mission_end` | タスクのふり / タスクのふり終了 | タスクをするふり（インポスター。`MISSION` モードか `doing_mission`） |
 | `kill` / `kill_shared` | キル / キル（共同） | キルした（インポスター。下の「キルの判定」で犯人と決まった本人だけ。そのとき見えていた人も書く） |
@@ -120,7 +117,7 @@ game16 の 3 試合と game13〜15 の記録で作り直すと、行は 33%、�
 
 キルは、1人の観測だけでは判定できない（`attack_ready` はキルの直後に変わらず、
 インポスター2人がそろって被害者のそばにいることもある）。そのため `RecordingEnv` が、
-**探索中に誰かがゴーストになった瞬間に、全員の観測から犯人を決めて**、犯人の `history.md` に書く。
+**探索中に誰かがゴーストになった瞬間に、全員の観測から犯人を決めて**、犯人の `history.log` に書く。
 
 決め手（強い順）:
 
@@ -141,10 +138,10 @@ Minecraft の死亡メッセージ（「X was slain by Y」）は、3試合目�
 
 決まらないとき:
 
-- 2人以上がキルの実行を決めていた（または狙っていた）なら、その全員の `history.md` に
+- 2人以上がキルの実行を決めていた（または狙っていた）なら、その全員の `history.log` に
   「Martin を襲った。Martin は死んだが、自分と Olivia のどちらがとどめを刺したかは分からない」と書く
   （`kill_shared`。全員が実際に襲っているので、どの記録にとっても事実）
-- それ以外は誰の `history.md` にも書かず、`truth.jsonl` に「犯人不明」として残す
+- それ以外は誰の `history.log` にも書かず、`truth.jsonl` に「犯人不明」として残す
 
 **キルの待ち時間（CT）で後から確定する。** キルの待ち時間は1人ずつで、キルすると `atk_ready` が 1→0 になる
 （ボットに届くのは数分遅れることがある。3試合目は約 2,400 tick 後）。そしてキルのちょうど 3,600 tick 後に
@@ -337,7 +334,7 @@ python -m mineland.aria.llm_timing <ログ>/history
 | `explore` | 試合のスクリプト（`TrustTracker`）。本人の記録に「目撃・見失った・死体・死亡の知らせ・通報・投票の結果」などが増えたら、裏のスレッドで LLM に見直させる。ゲームは待たない。同じ人は `--trust-interval`（600 tick）に1回まで。会議の間とゴーストは見直さない |
 | `meeting_start` / `speak` / `vote` | 会議サーバー（`--meeting brain` のとき）。会議の始めに全員が一度見直し、発言と投票のツールでも信頼度を出し直す（出せていない人・範囲の外・理由のない変更はエラーで出し直し） |
 
-書く先：`agents/<名前>/trust.jsonl`（1回の更新ごとに1行）と `trust.md`（今の信頼度の表と、変えたときの理由。本人が読む）、
+書く先：`agents/<名前>/trust.jsonl`（1回の更新ごとに1行）と `trust.txt`（今の信頼度と、変えたときの理由。1行1件。本人が読む）、
 全員分を1本にした `system/trust.jsonl`（分析用）。理由は前の値から変えた相手だけに付く。
 探索中の信頼度を残さないときは `--no-trust`。`--meeting aria`（初めのまま）のときは、会議中の信頼度は残らない。
 
@@ -388,7 +385,7 @@ python -m pytest tests/test_recorder.py -q
 （`--crew-tasks`、なければ 3）の偽タスクを、クルーと同じやり方（全部違う部屋・互いに遠い場所。クルーとは別のくじ）で配る。
 personal message の「All mission locations」（20 か所）を配った N か所に書き換えるので、ふりの候補はその N か所になる。
 ふりをした場所は一覧から消し、全部やり終えたら最初に戻す（直前の 1 か所は続けて選ばせない）。配った偽タスクは
-truth（`fake_tasks`）と本人の history.md（「偽タスク」）に残す。会議サーバーは history.md を読むので、会議の嘘も一覧と合う。
+truth（`fake_tasks`）と本人の history.log（「偽タスク」）に残す。会議サーバーは history.log を読むので、会議の嘘も一覧と合う。
 
 ### crew_tasks：クルーのタスクの割り当て（`--crew-tasks N` / `--task-seed S`）
 
@@ -461,7 +458,7 @@ game4・game5 でも 6 回中 5 回「近くに死体がない」で失敗した
   - 計画の LLM に見せる状況の末尾に `[COMPANIONS] Jason has been within 12 blocks of you for 20s while you walked 23 blocks
     (mostly beside you, 1-4 blocks away; ...)` と、「同じ方向に行くだけかもしれないし、ついてきているのかもしれない。
     気にするかは自分で決める」の 1 行を足す（最後に見てから 400 tick まで）
-  - 同行が終わったとき（見失った・会議が始まった）に、本人の history.md に「同行」の行を 1 行（会議サーバーも読む）。ログには `[Watch]`
+  - 同行が終わったとき（見失った・会議が始まった）に、本人の history.log に「同行」の行を 1 行（会議サーバーも読む）。ログには `[Watch]`
 - クルーだけ。見えている人は human_view の後（人間と同じ見え方）
 
 ### conditions：実験の条件（`--condition official / fixed / parity / full`、既定 parity）
@@ -485,9 +482,9 @@ personal message（インポスター用は James.txt、クルー用は Steve.tx
 ### map_hint：探索中のマップの説明（② `parity` / `full` で入る。`--no-map-hint` で外す）
 
 公式の探索は部屋の名前しか知らず、つながりも部屋の座標も知らない。codegen の LLM が知っている座標は今いる所と自分のタスクの場所だけなので、
-近くを行ったり来たりしやすい（game9：せいぜい 2 部屋）。人間はマップが見え、会議では全員に map.md を渡しているので、探索中にも見せる。
+近くを行ったり来たりしやすい（game9：せいぜい 2 部屋）。人間はマップが見え、会議では全員に map.txt を渡しているので、探索中にも見せる。
 状況の説明の "move"（codegen にもそのまま渡る）と "planning" の最後に `[MAP]` を足す：部屋ごとに 1 か所の歩ける点（過去の試合の
-track.jsonl で実際に立った位置のメドイド）、部屋のつながり（map.md の英語版）、行き止まりの部屋、今いる部屋。
+track.jsonl で実際に立った位置のメドイド）、部屋のつながり（map.txt の英語版）、行き止まりの部屋、今いる部屋。
 どこへ行くべきかの助言は入れない（③ になる）。効き目は imposter_stats の「探索 1 回の部屋数・距離」で前後を比べる
 （EXPLORE が続いた間ごと。game9：Ethan 3 部屋・48 ブロック、James 3 部屋・131 ブロック）。
 

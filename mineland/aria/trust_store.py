@@ -5,7 +5,7 @@
 （会議サーバーは deepagents の環境で動き、mineland のパッケージを読み込まずにこのファイルだけを読み込む）。
 
     <history_root>/agents/<名前>/trust.jsonl   1回の更新ごとに1行（本人は直接書き換えられない）
-    <history_root>/agents/<名前>/trust.md      今の信頼度の表と、変えたときの理由の一覧（本人が読む）
+    <history_root>/agents/<名前>/trust.txt     今の信頼度と、変えたときの理由の一覧（本人が読む。1行1件）
     <history_root>/system/trust.jsonl          全員分を1本にしたもの（分析用。エージェントには見せない）
 
 1行の中身:
@@ -25,7 +25,12 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 TRUST_JSONL = "trust.jsonl"
-TRUST_MD = "trust.md"
+TRUST_TXT = "trust.txt"
+# エージェントに見せるファイルの名前（会議のエージェントには "/" に見える）。記録係・会議サーバー・プロンプトで同じ名前を使う。
+# 中身は Markdown ではなく、1行1件のテキスト
+HISTORY_FILE = "history.log"     # 本人の行動と目撃の記録（mineland/aria/recorder/store.py が書く）
+MEETINGS_FILE = "meetings.log"   # これまでの会議の発言と結果（brain/meeting_server.py が書く）
+MAP_FILE = "map.txt"             # マップのつながり（brain/core.py の MAP_MD）
 NEUTRAL = 50
 WHEN_JA = {"start": "試合の始め", "explore": "探索中", "meeting_start": "会議の始め", "speak": "発言のとき",
            "vote": "投票のとき"}
@@ -116,7 +121,7 @@ def validate(trust: Any, reasons: Any, targets: Iterable[str], prev: Optional[Di
 
 def record(root: Path, observer: str, tick: Any, when: str, trust: Dict[str, int],
            reasons: Optional[Dict[str, str]] = None, meeting: Optional[int] = None, **extra: Any) -> dict:
-    """本人のフォルダの trust.jsonl・trust.md と、system/trust.jsonl に書く。root は <history_root>"""
+    """本人のフォルダの trust.jsonl・trust.txt と、system/trust.jsonl に書く。root は <history_root>"""
     root = Path(root)
     rec = {"tick": None if tick is None else int(tick), "when": when, "meeting": meeting, "observer": observer,
            "trust": {k: int(v) for k, v in trust.items()}, "reasons": dict(reasons or {})}
@@ -131,7 +136,7 @@ def record(root: Path, observer: str, tick: Any, when: str, trust: Dict[str, int
             f.write(line + "\n")
         with open(sdir / TRUST_JSONL, "a", encoding="utf-8") as f:
             f.write(line + "\n")
-        (adir / TRUST_MD).write_text(render_md(load_records(adir / TRUST_JSONL)), encoding="utf-8")
+        (adir / TRUST_TXT).write_text(render_text(load_records(adir / TRUST_JSONL)), encoding="utf-8")
     return rec
 
 
@@ -142,33 +147,32 @@ def _where(r: dict) -> str:
     return w
 
 
-def render_md(recs: List[dict], log_limit: int = 40) -> str:
-    """trust.md：今の信頼度の表と、信頼度を変えたときの理由（新しいものから）"""
-    out = ["# 各プレイヤーへの信頼度", "",
-           "0 はまったく信頼しない（インポスターだと確信）、50 は分からない、100 は完全に信頼する（クルーだと確信）。", ""]
+def render_text(recs: List[dict], log_limit: int = 40) -> str:
+    """trust.txt：今の信頼度と、信頼度を変えたときの理由（新しいものから）。1行1件"""
+    out = ["各プレイヤーへの信頼度（0 はまったく信頼しない＝インポスターだと確信、50 は分からない、"
+           "100 は完全に信頼する＝クルーだと確信）"]
     if not recs:
-        return "\n".join(out + ["まだ記録がない", ""])
+        return "\n".join(out + ["まだ記録がない"]) + "\n"
     cur = recs[-1].get("trust") or {}
     last_why: Dict[str, Tuple[str, str]] = {}
     for r in recs:
         for t, why in (r.get("reasons") or {}).items():
             last_why[t] = (why, f"tick {r.get('tick')}・{_where(r)}")
-    out += [f"今の信頼度（tick {recs[-1].get('tick')}・{_where(recs[-1])}）", "",
-            "| 相手 | 信頼度 | 最後に変えた理由 |", "|---|---|---|"]
+    out += ["", f"今の信頼度（tick {recs[-1].get('tick')}・{_where(recs[-1])}）"]
     for t, v in sorted(cur.items(), key=lambda kv: kv[1]):
         why = last_why.get(t)
-        out.append(f"| {t} | {v} | {(why[0] + '（' + why[1] + '）') if why else '-'} |".replace("\n", " "))
-    out += ["", "## 変えたときの記録（新しい順）", "", "| tick | とき | 相手 | 前 → 後 | 理由 |", "|---|---|---|---|---|"]
+        out.append((f"{t} {v}" + (f"（最後に変えた理由：{why[0]}。{why[1]}）" if why else "")).replace("\n", " "))
+    out += ["", "変えたときの記録（新しい順）"]
     rows = []
     prev: Dict[str, int] = {}
     for r in recs:
         t_now = r.get("trust") or {}
         for t, v in t_now.items():
             if t in prev and prev[t] != v:
-                why = str((r.get("reasons") or {}).get(t, "") or "-").replace("|", "｜").replace("\n", " ")
-                rows.append(f"| {r.get('tick')} | {_where(r)} | {t} | {prev[t]} → {v} | {why} |")
+                why = str((r.get("reasons") or {}).get(t, "") or "理由なし").replace("\n", " ")
+                rows.append(f"{r.get('tick')} {_where(r)} {t} {prev[t]}→{v}：{why}")
         prev = dict(t_now)
-    out += list(reversed(rows))[:log_limit] or ["| - | - | - | - | まだ変えていない |"]
+    out += list(reversed(rows))[:log_limit] or ["まだ変えていない"]
     return "\n".join(out) + "\n"
 
 

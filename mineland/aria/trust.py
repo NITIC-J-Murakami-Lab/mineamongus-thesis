@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from . import trust_store
-from .recorder.store import KIND_LABELS
+from .recorder.store import history_row
 
 # この種類の行が増えたら見直す（移動やタスクの開始だけでは見直さない）
 TRIGGER_KINDS = {"seen", "lost", "corpse", "kill", "kill_shared", "kill_late", "death_notice", "report_notice",
@@ -41,14 +41,12 @@ def system_prompt(name: str, role: str, mate: str = "") -> str:
 
 
 def user_prompt(prev: Dict[str, int], rows: List[dict], targets: Sequence[str], tick: int) -> str:
-    table = ["| tick | 場所 | 種類 | 内容 |", "|---|---|---|---|"]
-    rows = [r for r in rows if r.get("kind") != "seen_end"]   # 目撃の終わりの印（history.md の行にもしない）
-    for r in rows[-MAX_ROWS:]:
-        text = str(r.get("text", "")).replace("|", "｜")
-        table.append(f"| {r.get('tick')} | {r.get('place') or '-'} | {KIND_LABELS.get(r.get('kind'), r.get('kind'))} | {text} |")
+    rows = [r for r in rows if r.get("kind") != "seen_end"]   # 目撃の終わりの印（history.log の行にもしない）
+    table = "".join(history_row(r.get("tick", 0), r.get("place"), r.get("kind", ""), r.get("text", ""))
+                    for r in rows[-MAX_ROWS:])
     return (f"今は tick {tick}（20 tick ＝ 1 秒）。\n"
             f"これまでの信頼度: {json.dumps(prev, ensure_ascii=False)}\n"
-            f"前に見直してから増えた記録:\n" + "\n".join(table) + "\n"
+            f"前に見直してから増えた記録（1行1件：tick [場所] 種類：内容）:\n" + table +
             f"信頼度を出す相手（生きているとあなたが思っている人）: {', '.join(targets)}")
 
 

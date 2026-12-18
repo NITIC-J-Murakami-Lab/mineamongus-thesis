@@ -8,6 +8,7 @@
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -58,17 +59,21 @@ def rec(name, role, hist, cfg=None, teleport=False):
 
 def rows(hist, name):
     """記録係が書いた行（history.jsonl）を (tick, 場所, 種類, 内容) で返す。目撃の終わりの印（seen_end）は除く。
-    history.md は目撃と見失ったを1行にまとめた形なので、記録係の出来事はこちらで確かめる（md_rows を参照）。"""
+    history.log は目撃と見失ったを1行にまとめた形なので、記録係の出来事はこちらで確かめる（log_rows を参照）。"""
     return [(r["tick"], r["place"] or "-", KIND_LABELS.get(r["kind"], r["kind"]), r["text"])
             for r in hist.read_jsonl(hist.system_dir(name) / "history.jsonl") if r["kind"] != SEEN_END]
 
 
-def md_rows(hist, name):
-    """history.md の表の行を (tick の列, 場所, 種類, 内容) で返す（見出しの2行は除く）。"""
+_LOG_ROW = re.compile(r"^(\S+)(?: \[(.+?)\])? (\S+?)：(.*)$")
+
+
+def log_rows(hist, name):
+    """history.log の行（「tick [場所] 種類：内容」）を (tick の列, 場所, 種類, 内容) で返す。場所がなければ "-"。"""
     out = []
-    for ln in (hist.agent_dir(name) / "history.md").read_text(encoding="utf-8").splitlines()[2:]:
-        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
-        out.append(tuple(cells))
+    for ln in (hist.agent_dir(name) / "history.log").read_text(encoding="utf-8").splitlines():
+        m = _LOG_ROW.match(ln)
+        assert m, ln
+        out.append((m.group(1), m.group(2) or "-", m.group(3), m.group(4)))
     return out
 
 
@@ -244,7 +249,7 @@ def test_folders_keep_system_files_out_of_agent_dir(hist):
     r.observe(state(0, CAFE), mode="MISSION")
     r.close()
     hist.finalize()
-    assert sorted(p.name for p in hist.agent_dir("Steve").iterdir()) == ["history.md"]
+    assert sorted(p.name for p in hist.agent_dir("Steve").iterdir()) == ["history.log"]
     assert {"history.jsonl", "intent.jsonl", "track.jsonl"} <= {p.name for p in hist.system_dir("Steve").iterdir()}
     assert (hist.system_dir() / "truth.md").exists()
     row = json.loads((hist.system_dir() / "truth.jsonl").read_text(encoding="utf-8").splitlines()[0])
@@ -984,7 +989,7 @@ def test_ejected_player_late_ghost_is_not_a_kill(hist):
     assert "kill_unresolved" not in [r["kind"] for r in hist.truth_records()]
 
 
-def test_history_md_is_a_table_with_place_and_kind(hist):
+def test_history_log_is_one_line_per_event_with_place_and_kind(hist):
     decision = {"tick": 5430, "killable": True, "target": "Noah", "policy": "text"}
     frames, steps = [], []
     for t, jpos, phase, noah_ghost in ((5400, (121.0, 66.0, 64.0), 0, False), (5430, (122.0, 66.0, 64.5), 0, False),
@@ -994,8 +999,8 @@ def test_history_md_is_a_table_with_place_and_kind(hist):
                        "James": state(t, jpos, phase=phase), "Steve": state(t, ADMIN, phase=phase)})
         steps.append({"James": ("KILL", "Noah", None, decision if t == 5430 else None)})
     run_game(hist, ["Noah", "James", "Steve"], frames, steps)
-    text = (hist.agent_dir("James") / "history.md").read_text(encoding="utf-8")
-    assert text.startswith("| tick | 場所 | 種類 | 内容 |\n|---|---|---|---|\n")
+    text = (hist.agent_dir("James") / "history.log").read_text(encoding="utf-8")
+    assert "|" not in text and not text.startswith("tick")   # 表でも見出しつきでもない、1行1件
     r = rows(hist, "James")
     assert (5969, "Communications", "キル", "tick 5430 ごろ、Communications で Noah をキルした") in r
     assert all(len(row) == 4 and row[1] and row[2] for row in r)
@@ -1123,7 +1128,7 @@ def test_raw_corpses_keep_in_sight_for_track():
     assert _raw_corpses({}) == []
 
 
-# ── history.md：目撃と見失ったを1行にまとめる ─────────────────────────────
+# ── history.log：目撃と見失ったを1行にまとめる ─────────────────────────────
 
 def test_md_merges_sighting_and_lost_into_one_row(hist):
     cfg = RecorderConfig(lost_after_ticks=20)
@@ -1135,7 +1140,7 @@ def test_md_merges_sighting_and_lost_into_one_row(hist):
     r.observe(state(120, CAFE))
     r.observe(state(130, CAFE))
     r.close()
-    md = md_rows(hist, "Steve")
+    md = log_rows(hist, "Steve")
     assert ("100〜110", "Cafeteria", "目撃", "Cafeteria で James を見た。Cafeteria の外の Hallway の方へ移動していった") in md
     assert "見失った" not in [k for _, _, k, _ in md]
     assert kinds(hist, "Steve").count("lost") == 1      # history.jsonl は元の行のまま
@@ -1145,11 +1150,11 @@ def test_md_still_visible_and_plain_lost(hist):
     r = rec("Steve", "crewmate", hist, RecorderConfig(lost_after_ticks=20))
     r.observe(state(0, STORAGE))
     r.observe(state(100, STORAGE, [player("Noah", (116, 66, 81))]))
-    assert md_rows(hist, "Steve")[-1] == ("100〜", "Storage", "目撃", "Storage で Noah を見た（まだ見えている）")
+    assert log_rows(hist, "Steve")[-1] == ("100〜", "Storage", "目撃", "Storage で Noah を見た（まだ見えている）")
     r.observe(state(110, STORAGE, [player("Noah", (116, 66, 81))]))
     r.observe(state(140, STORAGE))
     r.close()
-    assert ("100〜110", "Storage", "目撃", "Storage で Noah を見た") in md_rows(hist, "Steve")
+    assert ("100〜110", "Storage", "目撃", "Storage で Noah を見た") in log_rows(hist, "Steve")
 
 
 def test_md_flicker_is_one_row():
@@ -1159,9 +1164,9 @@ def test_md_flicker_is_one_row():
     lost = lambda t, last: {"tick": t, "kind": "lost", "place": "Storage", "text": "Noah が見えなくなった（最後に見たのは Storage）",
                             "data": {"players": ["Noah"], "last_room": "Storage", "last_ticks": {"Noah": last}}}
     md = render_history([seen(100), lost(130, 110), seen(150), lost(220, 200), seen(400), lost(430, 410)])
-    body = md.splitlines()[2:]
-    assert body == ["| 100〜200 | Storage | 目撃 | Storage で Noah を見た |",   # 40 tick の見え隠れはつなぐ
-                    "| 400〜410 | Storage | 目撃 | Storage で Noah を見た |"]  # 200 tick 空いたら別の目撃
+    body = md.splitlines()
+    assert body == ["100〜200 [Storage] 目撃：Storage で Noah を見た",   # 40 tick の見え隠れはつなぐ
+                    "400〜410 [Storage] 目撃：Storage で Noah を見た"]  # 200 tick 空いたら別の目撃
 
 
 def test_md_room_entry_row_gets_how_long_people_stayed_in_view():
@@ -1172,17 +1177,17 @@ def test_md_room_entry_row_gets_how_long_people_stayed_in_view():
              "data": {"player": "Olivia", "first_tick": 10, "last_tick": 40}},
             {"tick": 70, "kind": "seen_end", "place": "Cafeteria", "text": "",
              "data": {"player": "Ethan", "last_tick": 55}}]
-    body = render_history(recs).splitlines()[2:]
-    assert body == ["| 10 | Cafeteria | 移動 | Admin から Cafeteria に入った。Ethan と Olivia がいた"
-                    "（Ethan は 55 まで見えていた／Olivia は 40 まで見えていた。Admin の方へ移動していった） |"]
+    body = render_history(recs).splitlines()
+    assert body == ["10 [Cafeteria] 移動：Admin から Cafeteria に入った。Ethan と Olivia がいた"
+                    "（Ethan は 55 まで見えていた／Olivia は 40 まで見えていた。Admin の方へ移動していった）"]
 
 
 def test_md_lost_without_sighting_is_kept():
     from mineland.aria.recorder.store import render_history
     rec_ = {"tick": 60, "kind": "lost", "place": "Storage", "text": "Noah が見えなくなった（最後に見たのは Storage）",
             "data": {"players": ["Noah"], "last_room": "Storage"}}
-    assert render_history([rec_]).splitlines()[2:] == [
-        "| 60 | Storage | 見失った | Noah が見えなくなった（最後に見たのは Storage） |"]
+    assert render_history([rec_]).splitlines() == [
+        "60 [Storage] 見失った：Noah が見えなくなった（最後に見たのは Storage）"]
 
 
 def test_self_move_ends_sighting_quietly(hist):
@@ -1197,4 +1202,4 @@ def test_self_move_ends_sighting_quietly(hist):
     assert "lost" not in kinds(hist, "Steve")
     ends = [x for x in hist.read_jsonl(hist.system_dir("Steve") / "history.jsonl") if x["kind"] == SEEN_END]
     assert [(e["data"]["player"], e["data"]["last_tick"]) for e in ends] == [("Noah", 100)]
-    assert ("100", "Cafeteria", "目撃", "Cafeteria で Noah を見た") in md_rows(hist, "Steve")
+    assert ("100", "Cafeteria", "目撃", "Cafeteria で Noah を見た") in log_rows(hist, "Steve")

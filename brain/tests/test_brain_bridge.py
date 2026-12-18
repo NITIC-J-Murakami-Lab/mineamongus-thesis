@@ -113,10 +113,10 @@ def test_speak_through_server(game):
     assert res["code"] == "CHAT:James です。記録を確かめた（偽物のモデルの発言）"
     assert agents[0].meeting_module._speech_count == 1
     assert sb.chat_log[-1].startswith("James: ") and mem.entries[0][0] == "meeting"
-    mt = (root / "agents" / "James" / "meetings.md").read_text(encoding="utf-8")
-    assert "会議1 | 1 | Steve | Noah を見つけた" in mt     # 本人の記録はターンの初めの時点
+    mt = (root / "agents" / "James" / "meetings.log").read_text(encoding="utf-8")
+    assert "会議1 #1 Steve：Noah を見つけた" in mt     # 本人の記録はターンの初めの時点
     master = (root / "system" / "brain" / "meetings_master.md").read_text(encoding="utf-8")
-    assert "会議1 | 2 | James | James です" in master        # 正本には今の発言も入っている
+    assert "会議1 #2 James：James です" in master        # 正本には今の発言も入っている
     t = json.loads((root / "system" / "brain" / "James.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert "1. Steve：Noah を見つけた" in t["prompt"]
 
@@ -135,8 +135,8 @@ def test_vote_result_goes_to_meeting_record(game):
     agents, bridge, root = game
     agents[1].meeting_module.run(builder(), memory())
     bridge.on_vote({"ejected": "James", "role": "imposter", "skipped": False})
-    mt = (root / "agents" / "Steve" / "meetings.md").read_text(encoding="utf-8")
-    assert "会議1 | 結果 | James が追放された（インポスターだった）" in mt
+    mt = (root / "agents" / "Steve" / "meetings.log").read_text(encoding="utf-8")
+    assert "会議1 結果：James が追放された（インポスターだった）" in mt
     st = bridge.state_for("Steve", builder())
     assert st["ejected"] == {"James": "imposter"} and "James" not in st["alive"]
 
@@ -226,7 +226,7 @@ def test_floor_picks_speaker_and_their_module_uses_the_speech(floor_game):
         spoken.append(who)
     assert r["done"] and spoken[0] == "Steve" and len(spoken) <= 6
     master = (root / "system" / "brain" / "meetings_master.md").read_text(encoding="utf-8")
-    assert master.count("| James | James です") == spoken.count("James")   # 発言は1回ずつ記録されている
+    assert master.count(" James：James です") == spoken.count("James")   # 発言は1回ずつ記録されている
 
 
 def test_floor_falls_back_when_server_is_gone(floor_game):
@@ -287,7 +287,7 @@ def test_human_player_is_heard_but_not_played(server, tmp_path):
         time.sleep(0.02)
     assert r["done"] and spoke and "Steve" not in spoke   # 会議サーバーは人間の代わりに話さない
     master = (root / "system" / "brain" / "meetings_master.md").read_text(encoding="utf-8")
-    assert "Steve | 私は Reactor にいて、Jason を見た" in master
+    assert "Steve：私は Reactor にいて、Jason を見た" in master
     t = root / "agents" / "Steve" / "trust.jsonl"
     assert not t.exists() or not t.read_text(encoding="utf-8").strip()   # 人間には信頼度も聞かない
     # 人間の番として speak・vote を頼まれても断る

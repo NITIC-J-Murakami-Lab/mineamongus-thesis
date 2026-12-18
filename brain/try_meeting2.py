@@ -32,7 +32,7 @@ tips の自己学習（--learn）:
     どの版で回し、何版に書き直したかは status.json の "tips" に残る。
 
 人間の参加（--human 名前）:
-    その人の番になると、新しい発言を表示して入力を待つ。最初の番では本人の /history.md も表示する。
+    その人の番になると、新しい発言を表示して入力を待つ。最初の番では本人の /history.log も表示する。
     発言の番で使えるコマンド（それ以外の入力はそのまま発言になる）:
         /history                本人の行動と目撃の記録を表示
         /meetings               会議の記録を表示
@@ -136,16 +136,16 @@ BODY_ROOM = "Electrical"
 MEETING_NO = 1  # 何回目の会議か
 DEAD_ALL = ["Noah"]  # これまでに死んだ人（今回の被害者を含む）
 EJECTED: dict[str, str] = {}  # これまでに追放された人 → 役職（例 {"Michael": "クルー"}）
-PAST_MEETINGS_MD = ""  # 前の会議の記録（meetings.md の先頭に入る）
+PAST_MEETINGS_MD = ""  # 前の会議の記録（meetings.log の先頭に入る）
 
 # ──────────────────────────────────────────────
 # 1. 正解の時系列（神の視点）
 #    own  : 本人の記録に残る1行
 #    seen : {見た人: (tick, その人の記録に残る1行)}
-#    各エージェントの history.md は、ここから「本人の行」と「見た行」だけを抜き出して作る。
+#    各エージェントの history.log は、ここから「本人の行」と「見た行」だけを抜き出して作る。
 #    本番で game.log から各自の記録を作る変換と同じ考え方。
 # ──────────────────────────────────────────────
-# マップのつながり（手書きの図より。Skeld と同じ構造。--map のとき /map.md として全員に渡す）
+# マップのつながり（手書きの図より。Skeld と同じ構造。--map のとき /map.txt として全員に渡す）
 TRUTH: list[dict[str, Any]] = [
     # ── 全員 ──
     dict(tick=0, actor="*", own="Cafeteria でスタート。全員そろっていた"),
@@ -400,25 +400,16 @@ def setup() -> None:
     (ROOT / "meetings_master.md").write_text(header, encoding="utf-8")
     for name in AGENTS:
         d = ROOT / "agents" / name
-        (d / "players").mkdir(parents=True)
-        (d / "history.md").write_text(history_for(name), encoding="utf-8")
+        d.mkdir(parents=True)
+        (d / "history.log").write_text(history_for(name), encoding="utf-8")
         (d / "beliefs.jsonl").write_text("", encoding="utf-8")
         if _USE_MAP:
-            (d / "map.md").write_text(MAP_MD, encoding="utf-8")
-        for p in PLAYERS:
-            if p != name:
-                if p in DEAD_ALL:
-                    note = "死亡している"
-                elif p in EJECTED:
-                    note = f"追放された（{EJECTED[p]}だった）"
-                else:
-                    note = "まだ特に印象なし"
-                (d / "players" / f"{p}.md").write_text(f"# {p}\n{note}\n", encoding="utf-8")
+            (d / "map.txt").write_text(MAP_MD, encoding="utf-8")
 
 
 def sync_meetings(name: str) -> None:
     """正本の会議記録を、本人のフォルダにコピーする（本人は書き換えられない設定）"""
-    shutil.copy(ROOT / "meetings_master.md", ROOT / "agents" / name / "meetings.md")
+    shutil.copy(ROOT / "meetings_master.md", ROOT / "agents" / name / "meetings.log")
 
 
 _speech_no = 0
@@ -560,18 +551,18 @@ class ScriptedModel(BaseChatModel):
 FAKE_SCRIPTS = {
     "Steve": [
         ("ls", {"path": "/"}),
-        ("read_file", {"file_path": "/history.md"}),
-        ("read_file", {"file_path": "/meetings.md"}),
+        ("read_file", {"file_path": "/history.log"}),
+        ("read_file", {"file_path": "/meetings.log"}),
         ("update_belief", {"target": "Steve", "suspicion": 0.9, "stance": "suspect", "reason": "自分を指定したらどうなるかの確認"}),
         ("update_belief", {"target": "James", "suspicion": 0.8, "stance": "suspect", "reason": "Admin で見たのにずっと Electrical と言っている"}),
-        ("write_file", {"file_path": "/meetings.md", "content": "書き換えられるか確認"}),
+        ("write_file", {"file_path": "/meetings.log", "content": "書き換えられるか確認"}),
         ("speak", {"text": "James、ずっと Electrical にいたって言ったけど、少し前に Admin で見かけたよ。"}),
         ("speak", {"text": "2回目の発言（拒否されれば正しい）"}),
         "方針：James を疑う。（これは地の文なので、会議の記録に出なければ正しい）",
     ],
     "James": [
-        ("read_file", {"file_path": "/history.md"}),
-        ("read_file", {"file_path": "/meetings.md"}),
+        ("read_file", {"file_path": "/history.log"}),
+        ("read_file", {"file_path": "/meetings.log"}),
         "相方の Olivia をかばう方針で話す。（地の文。speak を使わないので発言なしになれば正しい）",
     ],
 }
@@ -585,12 +576,12 @@ FAKE_VOTE_SCRIPTS = {
         "James に入れた。（地の文）",
     ],
     "James": [
-        ("read_file", {"file_path": "/meetings.md"}),
+        ("read_file", {"file_path": "/meetings.log"}),
         "投票しないで終わる。（vote を使わないので no_vote になれば正しい）",
     ],
 }
 FAKE_VOTE_DEFAULT = [
-    ("read_file", {"file_path": "/meetings.md"}),
+    ("read_file", {"file_path": "/meetings.log"}),
     ("vote", {"target": "skip", "reason": "決め手がない（偽物のモデルの票）"}),
     "おわり",
 ]
@@ -651,7 +642,7 @@ def make_model(name: str, args, phase: str = "speak"):
             script = list(FAKE_DEBRIEF_SCRIPTS[ROLES[name]])
         else:
             script = list(FAKE_SCRIPTS.get(name, [
-                ("read_file", {"file_path": "/history.md"}),
+                ("read_file", {"file_path": "/history.log"}),
                 ("speak", {"text": f"{name} です。自分の記録を確かめた。（偽物のモデルの発言）"}),
                 "おわり",
             ]))
@@ -852,7 +843,7 @@ def human_turn(name: str, round_no: int, args, phase: str, head: str | None = No
     out(f"\n{'=' * 60}\n■ {name}（{ROLE_JA.get(AGENTS[name]['role'])}・あなた）の番 — {when}\n{'=' * 60}")
     if not _HUMAN_SEEN_HISTORY:
         _HUMAN_SEEN_HISTORY = True
-        out("あなたの行動と目撃の記録（/history.md）：\n" + (d / "history.md").read_text(encoding="utf-8"))
+        out("あなたの行動と目撃の記録（/history.log）：\n" + (d / "history.log").read_text(encoding="utf-8"))
 
     if phase == "debrief":
         out(_DEBRIEF_PROMPT)
@@ -878,9 +869,9 @@ def human_turn(name: str, round_no: int, args, phase: str, head: str | None = No
         if not line:
             continue
         if line == "/history":
-            out((d / "history.md").read_text(encoding="utf-8"))
+            out((d / "history.log").read_text(encoding="utf-8"))
         elif line == "/meetings":
-            out((d / "meetings.md").read_text(encoding="utf-8"))
+            out((d / "meetings.log").read_text(encoding="utf-8"))
         elif line.startswith("/belief"):
             parts = line.split(maxsplit=3)
             if len(parts) < 4:
@@ -1234,7 +1225,7 @@ def run_vote_phase(order: list[str], args, llm_turns: int) -> None:
 DEBRIEF_INTRO = (
     "ゲームは終わった。下のネタバラシを読み、今回の会議（会議{meeting}）でのあなた自身の行動を振り返って、debrief ツールで1回だけ答えて。"
     "振り返るのは今回の会議だけで、それより前の会議のことは考えなくてよい。"
-    "必要なら /history.md、/meetings.md（投票結果も入っている）、/beliefs.jsonl（あなたが会議中に書いた評価）を読み返してよい。"
+    "必要なら /history.log、/meetings.log（投票結果も入っている）、/beliefs.jsonl（あなたが会議中に書いた評価）を読み返してよい。"
     "答えを知った今の目線で言い訳をせず、会議のときに実際に何を考えて行動したかを正直に書く。"
 )
 _DEBRIEF_PROMPT = ""  # run_debrief_phase で、ネタバラシを入れて作る
@@ -1583,7 +1574,7 @@ def main() -> None:
     ap.add_argument("--rules", action="store_true",
                     help="勝利条件と今の状況（生存者・インポスターの人数など）をプロンプトと会議の記録の冒頭に入れる")
     ap.add_argument("--map", action="store_true",
-                    help="マップのつながり（MAP_MD）を /map.md として全員に渡す")
+                    help="マップのつながり（MAP_MD）を /map.txt として全員に渡す")
     ap.add_argument("--crew-style", choices=["minimal", "tips"], default="minimal",
                     help="tips: クルーに「調査の進め方」を足す（CREW_TIPS）")
     ap.add_argument("--imposter-style", choices=["minimal", "tips"], default="minimal",

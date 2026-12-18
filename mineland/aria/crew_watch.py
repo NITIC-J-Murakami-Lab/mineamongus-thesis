@@ -14,7 +14,7 @@
    距離の幅を数える（見えない時間が gap_ticks を超えたら、その同行は終わり）。together_ticks 以上一緒にいて、その間に
    together_moved ブロック以上歩いたものだけを、目に留まるほど長いとして扱う（同じ部屋に居合わせただけの人は出さない）。
      - 計画の LLM に見せる状況の末尾に [COMPANIONS] の行と、どう受け取るかは自分で決めるようにという 1 行を足す
-     - 同行が終わったとき（見失った・会議が始まった）に、本人の history.md に「同行」の行を 1 行残す（会議サーバーも読む）
+     - 同行が終わったとき（見失った・会議が始まった）に、本人の history.log に「同行」の行を 1 行残す（会議サーバーも読む）
      - [Watch] をログに出す
 
 どちらもクルーだけ（インポスターには付けない）。観測は human_view の後（見えている人だけ）を使う。
@@ -191,7 +191,7 @@ def _end(t: _Track, n: str, out: List[Dict[str, Any]]) -> None:
 
 
 def on_update(name: str, game_state: Any) -> List[Dict[str, Any]]:
-    """state_builder.update の後に呼ぶ。終わった同行（目に留まるほど長かったもの）を返す（history.md に 1 行ずつ残す）"""
+    """state_builder.update の後に呼ぶ。終わった同行（目に留まるほど長かったもの）を返す（history.log に 1 行ずつ残す）"""
     t = track(name)
     tick = int(getattr(game_state, "tick", 0) or 0)
     t.tick = tick

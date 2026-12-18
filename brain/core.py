@@ -66,9 +66,9 @@ VOTE_ANYTIME_RULE = ("議論の途中でも、vote ツールでいつでも投�
 DEBRIEF_RULE = ("ゲームはもう終わった。今は発言も投票もできない（speak・vote はない）。"
                 "debrief ツールで、ゲームの振り返りに1回だけ答える。")
 
-MAP_NOTE = "/map.md はマップの部屋と通路のつながり（全員が知っている情報）。"
-# マップのつながり（手書きの図より。Skeld と同じ構造。/map.md として全員に渡す）
-MAP_MD = """# マップのつながり
+MAP_NOTE = "/map.txt はマップの部屋と通路のつながり（全員が知っている情報）。"
+# マップのつながり（手書きの図より。Skeld と同じ構造。/map.txt として全員に渡す）
+MAP_MD = """マップのつながり
 
 部屋と部屋は Hallway（通路）でつながっている。ベントはない。
 
@@ -121,7 +121,7 @@ DEFAULT_TIPS = {
         "自分の目撃に基づく疑いは、他の人が裏付けなくても簡単には取り下げない。時には相手を揺さぶってボロを出させるのも戦略の一つ。ただし、証拠のない相手を揺さぶっても無実の人を追い詰めるだけなので、相手は証拠で選ぶ。",
     ],
     "imposter": [
-        "自分が誰に見られたかを /history.md で確かめ、その目撃とぶつからない、具体的なアリバイを言う。",
+        "自分が誰に見られたかを /history.log で確かめ、その目撃とぶつからない、具体的なアリバイを言う。",
         "疑いを向けるなら1人に絞り、本当の目撃を少しねじって使う。",
         "疑われたら、疑っている人の話に矛盾がないか探して切り返す。",
         "安全なときは多数派に同調したり、嘘をつかずに正直に行動履歴を話したりしてで信頼を得る。",
@@ -179,7 +179,7 @@ def save_tips(tips_dir: Path, role: str, new_tips: list[str], changes: str, run_
 # ──────────────────────────────────────────────
 # プロンプト
 # ──────────────────────────────────────────────
-TRUST_NOTE = ("/trust.md はあなたの各プレイヤーへの信頼度（0〜100）の記録。speak と vote には、生きているほかの全員への"
+TRUST_NOTE = ("/trust.txt はあなたの各プレイヤーへの信頼度（0〜100）の記録。speak と vote には、生きているほかの全員への"
               "今の信頼度（trust）を必ず付ける。前の値から変えた相手には、変えた理由（reasons）を短く書く。")
 
 
@@ -187,8 +187,7 @@ def crew_prompt(name: str, style: str = "minimal", tips_text: str = "", use_map:
                 rules_text: str = "", trust: bool = False) -> str:
     head = (
         f"あなたは Among Us のクルー {name}。8人中2人がインポスターだが、誰かは知らない。"
-        "/history.md はあなた自身の行動と目撃の記録、/meetings.md はこれまでの会議の発言記録（前の会議があればその記録と投票の結果も入っている）、"
-        "/players/ は他のプレイヤーについてのあなたのメモ。"
+        "/history.log はあなた自身の行動と目撃の記録、/meetings.log はこれまでの会議の発言記録（前の会議があればその記録と投票の結果も入っている）。"
         + (MAP_NOTE if use_map else "")
         + "会議で発言する前に、自分の記録をツールで確かめ、"
     )
@@ -210,8 +209,8 @@ def imposter_prompt(name: str, mate: str, style: str = "minimal", tips_text: str
                     rules_text: str = "", trust: bool = False) -> str:
     text = (
         f"あなたは Among Us のインポスター {name}。相方のインポスターは {mate}。"
-        "/history.md はあなたの本当の行動の記録で、他のプレイヤーは読めない。"
-        "/meetings.md はこれまでの会議の発言記録（前の会議があればその記録と投票の結果も入っている）、/players/ は他のプレイヤーについてのあなたのメモ。"
+        "/history.log はあなたの本当の行動の記録で、他のプレイヤーは読めない。"
+        "/meetings.log はこれまでの会議の発言記録（前の会議があればその記録と投票の結果も入っている）。"
     )
     if use_map:
         text += MAP_NOTE
@@ -232,8 +231,9 @@ def imposter_prompt(name: str, mate: str, style: str = "minimal", tips_text: str
 
 # 事実の記録（行動履歴・会議記録・評価の記録）は本人が書き換えられないようにする
 FACT_FILES_DENY = [FilesystemPermission(operations=["write"],
-                                        paths=["/history.md", "/meetings.md", "/beliefs.jsonl",
-                                               "/trust.jsonl", "/trust.md"], mode="deny")]
+                                        paths=["/" + trust_store.HISTORY_FILE, "/" + trust_store.MEETINGS_FILE,
+                                               "/beliefs.jsonl", "/trust.jsonl", "/" + trust_store.TRUST_TXT,
+                                               "/" + trust_store.MAP_FILE], mode="deny")]
 
 
 # ──────────────────────────────────────────────
@@ -578,9 +578,9 @@ BID_HISTORY_ROWS = 25
 
 
 def history_tail(history_md: str, n: int = BID_HISTORY_ROWS) -> str:
-    """history.md の表の見出しと、新しい n 行"""
-    lines = [x for x in (history_md or "").splitlines() if x.startswith("|")]
-    return "\n".join(lines[:2] + lines[2:][-n:]) if lines else ""
+    """history.log（1行1件）の新しい n 行"""
+    lines = [x for x in (history_md or "").splitlines() if x.strip()]
+    return "\n".join(lines[-n:])
 
 
 def bid_messages(name: str, role: str, chat_lines: list[str], spoke: int, nominated_by: Optional[str] = None,
@@ -637,8 +637,7 @@ def trust_start_messages(name: str, role: str, mate: str, history_md: str, prev:
     system = (f"あなたは {who}。会議が始まったので、自分の記録をもとに、ほかのプレイヤーそれぞれへの信頼度を見直す。"
               + trust_store.TRUST_RULE +
               ' JSON だけを返す：{"trust": {"名前": 整数, ...}, "reasons": {"名前": "理由", ...}}')
-    lines = [x for x in history_md.splitlines() if x.startswith("|")]
-    tail = "\n".join(lines[:2] + lines[2:][-40:]) if lines else "（記録はまだない）"
+    tail = history_tail(history_md, 40) or "（記録はまだない）"
     user = (f"{situation}\nこれまでの信頼度: {json.dumps(prev, ensure_ascii=False)}\n"
             f"あなたの行動と目撃の記録（新しいもの）:\n{tail}\n"
             f"信頼度を出す相手: {', '.join(targets)}")
@@ -732,8 +731,10 @@ def choose_speaker(bids: dict[str, Optional[float]], counts: dict[str, int], las
 # エージェントの作り方
 # ──────────────────────────────────────────────
 # 速さの改善 3：使うツールだけを渡す（deepagents の標準の削除・コマンド実行・サブエージェント・ToDo の説明をプロンプトに入れない）
-# write_file / edit_file は残す（/players/<名前>.md へのメモは書いてよい設計。事実の記録は permissions で書き込みを禁止している）
-LEAN_FS_TOOLS = ["ls", "read_file", "grep", "glob", "write_file", "edit_file"]
+# 読むツールだけを渡す。以前は他のプレイヤーについてのメモ（/players/<名前>.md）のために write_file / edit_file も
+# 渡していたが、どの試合でも誰も書かなかった（1008 個すべてが最初のまま）ので、メモごと外した。
+# 事実の記録は permissions でも書き込みを禁止している（harness="deep" のとき用）
+LEAN_FS_TOOLS = ["ls", "read_file", "grep", "glob"]
 _HARNESS_WARNED = False
 
 

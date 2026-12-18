@@ -14,6 +14,8 @@ FILES=(
   mineland/aria/kill_site.py mineland/aria/patrol.py mineland/aria/hunt.py mineland/aria/batch.py mineland/aria/shutdown.py
   mineland/aria/evolve.py mineland/aria/cost.py mineland/aria/human_play.py brain/core.py brain/meeting_server.py
   mineland/aria/recorder/store.py mineland/aria/recorder/imposter_stats.py mineland/aria/recorder/README.md
+  mineland/aria/recorder/recorder.py mineland/aria/recorder/env_wrapper.py mineland/aria/recorder/__init__.py
+  mineland/aria/trust.py mineland/aria/trust_store.py brain/try_meeting2.py
   mineland/sim/mineflayer/observation_utils.js
   scripts/amongus_2_imposter_6_crewmates_Aria.py scripts/run_batch.py
 )

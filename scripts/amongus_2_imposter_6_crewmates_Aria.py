@@ -811,7 +811,7 @@ if HUMAN and getattr(mland, "server_manager", None) is not None:
         mland.server_manager.execute(_cmd)
     print(f"[Human] {HUMAN['name']} に役職とタスクをゲームの中で知らせた")
 
-# ── 記録係：各エージェントの行動履歴を <ログ>/history/agents/<名前>/history.md に追記する ──
+# ── 記録係：各エージェントの行動履歴を <ログ>/history/agents/<名前>/history.log に書く ──
 from mineland.aria.recorder import RecordingEnv, RunHistory
 from mineland.aria.recorder.recorder import RecorderConfig
 
@@ -837,7 +837,7 @@ if IMPOSTER_FAKES:
     mland.history.write_system(0, "fake_tasks", "imposter fake tasks: " + "; ".join(
         f"{n}: {crew_tasks.describe_fake(ms, TASK_LOCATIONS)}" for n, ms in IMPOSTER_FAKES.items()),
         {"seed": args.task_seed, "fakes": IMPOSTER_FAKES})
-    for _n, _ms in IMPOSTER_FAKES.items():   # 本人の history.md にも（会議サーバーが読むので、会議の嘘も一覧と合う）
+    for _n, _ms in IMPOSTER_FAKES.items():   # 本人の history.log にも（会議サーバーが読むので、会議の嘘も一覧と合う）
         mland.history.write_line(_n, 0, "fake_tasks", "偽タスクとして配られた（こなしたふりをする場所）："
                                  + crew_tasks.describe_fake(_ms, TASK_LOCATIONS), data={"fakes": _ms})
     for _n, _ms in IMPOSTER_FAKES.items():
@@ -912,7 +912,7 @@ if not args.wander and not (args.no_glance and args.no_follow_watch):
           + "・".join(([] if args.no_glance else ["立ち止まって 2 秒たったら 3 秒ごとに 90° 振り返る"])
                       + ([] if args.no_follow_watch else ["同じ人と 12 ブロック以内で 15 秒以上一緒にいて、その間に 20 ブロック"
                                                           "歩いていたら、その事実（時間・距離・相手の位置）を LLM に見せ、"
-                                                          "history.md に「同行」として残す（どう受け取るかは LLM が決める）"])))
+                                                          "history.log に「同行」として残す（どう受け取るかは LLM が決める）"])))
 
 # ── インポスターに見せるタスクの進み具合（mineland/aria/mission_progress.py） ──
 if not args.wander:
@@ -988,7 +988,7 @@ if args.trust and not args.wander:
                                  _trust_llm, known_dead=_known_dead,
                                  is_alive=lambda n: agent_alive.get(n, True), interval_ticks=args.trust_interval)
     print(f"[Trust] 探索中の信頼度を記録する（同じ人は {args.trust_interval} tick に1回まで、"
-          f"agents/<名前>/trust.md）")
+          f"agents/<名前>/trust.txt）")
 
 # ── 会議サーバー：会議・投票を deepagents のエージェントに任せる（--meeting brain のとき） ──
 brain_bridge = None

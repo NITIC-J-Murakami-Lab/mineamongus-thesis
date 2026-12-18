@@ -41,10 +41,11 @@ def test_record_writes_agent_and_system_files(tmp_path):
               {"James": "Admin にいたと嘘", "Noah": "ずっと一緒"}, meeting=1)
     assert ts.latest(tmp_path / "agents" / "Steve") == {"James": 20, "Olivia": 50, "Noah": 70}
     assert len((tmp_path / "system" / "trust.jsonl").read_text(encoding="utf-8").splitlines()) == 2
-    md = (tmp_path / "agents" / "Steve" / "trust.md").read_text(encoding="utf-8")
-    assert "| James | 20 | Admin にいたと嘘（tick 4800・会議1・発言のとき） |" in md
-    assert "| 4800 | 会議1・発言のとき | James | 50 → 20 | Admin にいたと嘘 |" in md
-    assert md.index("| James | 20") < md.index("| Olivia | 50")   # 信頼度の低い順
+    md = (tmp_path / "agents" / "Steve" / "trust.txt").read_text(encoding="utf-8")
+    assert "\nJames 20（最後に変えた理由：Admin にいたと嘘。tick 4800・会議1・発言のとき）\n" in md
+    assert "\n4800 会議1・発言のとき James 50→20：Admin にいたと嘘\n" in md
+    assert md.index("\nJames 20") < md.index("\nOlivia 50")   # 信頼度の低い順
+    assert "|" not in md and "#" not in md                          # 表や見出しのない、1行1件
 
 
 def test_parse_json_reply():
@@ -95,7 +96,7 @@ def test_tracker_updates_on_sightings_only_and_respects_interval(tmp_path):
     tr.drain()
     assert len(llms["Steve"].calls) == 1
     human = llms["Steve"].calls[0][1][1]
-    assert "Admin に入った" in human and "| 目撃 |" in human     # 前に見直してからの行を全部渡す
+    assert "100 [Admin] 移動：Admin に入った" in human and " 目撃：" in human   # 前に見直してからの行を全部渡す
     rec = ts.load_records(tmp_path / "agents" / "Steve" / "trust.jsonl")[-1]
     assert rec["when"] == "explore" and rec["tick"] == 200 and rec["trust"]["James"] == 30
     assert rec["reasons"] == {"James": "死体のそばにいた"}   # 変えていない Olivia（60 は変更）… 理由なしでも記録する

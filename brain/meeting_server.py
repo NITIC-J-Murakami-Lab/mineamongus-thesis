@@ -3,15 +3,14 @@
 試合側（mineland 環境の Aria エージェント）が、会議で発言・投票するときに HTTP でここに問い合わせる。
 各プレイヤーの deepagents は、記録係（mineland/aria/recorder）が書いた自分のフォルダを "/" として読む。
 
-    <history_root>/agents/<名前>/
-      history.md     記録係が書く（本人は書き換えられない）
-      meetings.md    このサーバーが書く会議の記録（本人は書き換えられない）
-      trust.md       各プレイヤーへの信頼度（0〜100）の表。trust.jsonl はその記録（本人は直接書き換えられない）。
+    <history_root>/agents/<名前>/          （どれも1行1件のテキスト。本人は書き換えられない。エージェントには読むツールだけを渡す）
+      history.log    記録係が書く行動と目撃の記録
+      meetings.log   このサーバーが書く会議の記録
+      trust.txt      各プレイヤーへの信頼度（0〜100）。trust.jsonl はその記録。
                      探索中は試合側（mineland/aria/trust.py）が、会議中はこのサーバーが書く：
                      会議の始め（全員、ツールなしの短い呼び出し）・speak のとき・vote のとき（ツールの trust）
       beliefs.jsonl  options.trust = false のときだけ使う、以前の update_belief の疑いの記録
-      players/*.md   他のプレイヤーについての本人のメモ（本人が書いてよい）
-      map.md         マップのつながり（use_map のとき）
+      map.txt        マップのつながり（use_map のとき）
     <history_root>/system/brain/<名前>.jsonl   各ターンの中身（プロンプト・ツールの呼び出し・発言・時間）。エージェントには見せない
     <history_root>/system/brain/meetings_master.md   会議の記録の正本
 
@@ -62,6 +61,9 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import BaseModel, Field
 
 import core
+
+HISTORY_FILE = core.trust_store.HISTORY_FILE      # 記録係が書く行動と目撃の記録（1行1件）
+MEETINGS_FILE = core.trust_store.MEETINGS_FILE    # このサーバーが書く会議の記録（1行1件）
 
 app = FastAPI(title="MineAmongUs meeting brain")
 FAKE = os.environ.get("BRAIN_FAKE", "") in ("1", "true", "yes")
@@ -315,15 +317,11 @@ class Game:
         self.usage = core.UsageCounter(self.root / "system" / "brain" / "usage.json")
         for n in self.players:
             d = self.agent_dir(n)
-            (d / "players").mkdir(parents=True, exist_ok=True)
-            for fname in ("history.md", "beliefs.jsonl", "meetings.md", "trust.md"):
+            d.mkdir(parents=True, exist_ok=True)
+            for fname in (HISTORY_FILE, "beliefs.jsonl", MEETINGS_FILE, core.trust_store.TRUST_TXT):
                 (d / fname).touch()
             if self.opts.use_map:
-                (d / "map.md").write_text(core.MAP_MD, encoding="utf-8")
-            for p in self.players:
-                note = d / "players" / f"{p}.md"
-                if p != n and not note.exists():
-                    note.write_text(f"# {p}\nまだ特に印象なし\n", encoding="utf-8")
+                (d / core.trust_store.MAP_FILE).write_text(core.MAP_MD, encoding="utf-8")
 
     def agent_dir(self, name: str) -> Path:
         return self.root / "agents" / name
@@ -339,11 +337,11 @@ class Game:
                 n = len(self.meetings) + 1
                 if n == no and st.body:
                     where = f"{st.body_room} で " if st.body_room else ""
-                    head = f"# 会議{n}（tick {st.tick} 開始。{st.reporter or '誰か'} が {where}{st.body} の死体を通報）"
+                    head = f"会議{n}（tick {st.tick} 開始。{st.reporter or '誰か'} が {where}{st.body} の死体を通報）"
                 elif n == no and st.reporter:
-                    head = f"# 会議{n}（tick {st.tick} 開始。{st.reporter} が緊急会議を開いた）"
+                    head = f"会議{n}（tick {st.tick} 開始。{st.reporter} が緊急会議を開いた）"
                 else:
-                    head = f"# 会議{n}"
+                    head = f"会議{n}"
                 self.meetings.append(Meeting(no=n, header=head))
             m = self.meetings[no - 1]
             # 試合側のチャットを正とし、サーバーが返したのにまだチャットに届いていない発言は後ろに残す
@@ -359,19 +357,19 @@ class Game:
         for m in self.meetings:
             lines = [m.header]
             for i, (who, text) in enumerate(m.chat, 1):
-                lines.append(f"会議{m.no} | {i} | {who} | {text}")
+                lines.append(f"会議{m.no} #{i} {who}：{' '.join(str(text).split())}")
                 nom = m.noms.get((who, _squash(text)))
                 if nom:
-                    lines.append(f"会議{m.no} | - | {who} | が {nom} を指名した")
-            lines += [f"会議{m.no} | 結果 | {r}" for r in m.results]
+                    lines.append(f"会議{m.no} 指名：{who} が {nom} を指名した")
+            lines += [f"会議{m.no} 結果：{r}" for r in m.results]
             parts.append("\n".join(lines))
         return "\n\n".join(parts) + "\n"
 
     def sync_meetings(self, name: str) -> None:
-        """本人の meetings.md を最新にする（ターンの初めに呼ぶ）"""
+        """本人の meetings.log を最新にする（ターンの初めに呼ぶ）"""
         with self.lock:
             text = self.render_meetings()
-        (self.agent_dir(name) / "meetings.md").write_text(text, encoding="utf-8")
+        (self.agent_dir(name) / MEETINGS_FILE).write_text(text, encoding="utf-8")
         self.sync_master()
 
     def sync_master(self) -> None:
@@ -611,7 +609,7 @@ def start_trust(g: Game, st: MeetingState) -> None:
             if not prev:
                 prev = core.trust_store.initial(p, g.players, g.roles[p], mate)
             prev = {t: prev.get(t, core.trust_store.NEUTRAL) for t in targets}
-            hist = (d / "history.md").read_text(encoding="utf-8") if (d / "history.md").exists() else ""
+            hist = (d / HISTORY_FILE).read_text(encoding="utf-8") if (d / HISTORY_FILE).exists() else ""
             system, user = core.trust_start_messages(p, g.roles[p], mate, hist, prev, targets, situation)
             trust, reasons, sec = core.ask_trust(trust_model(g, p, st), system, user)
             if trust is None:
@@ -755,7 +753,7 @@ def floor(st: MeetingState) -> FloorResponse:
                     nb = f["nominated_by"] if p == f["nominee"] else None
                     notes = (core.trust_notes(g.agent_dir(p)) if g.opts.trust
                              else core.belief_notes(g.agent_dir(p) / "beliefs.jsonl"))
-                    hist = g.agent_dir(p) / "history.md"
+                    hist = g.agent_dir(p) / HISTORY_FILE
                     history_md = hist.read_text(encoding="utf-8") if hist.exists() else ""
                     system, user = core.bid_messages(p, g.roles[p], lines, f["counts"].get(p, 0), nb, g.teammate(p),
                                                      notes, history_md=history_md, last_call=last_call)
@@ -857,7 +855,7 @@ def free_worker(g: Game, m: Meeting, ff: FreeFloor, name: str, st: MeetingState)
             lines = [f"{who}：{t}" for who, t in m.chat]
         notes = (core.trust_notes(g.agent_dir(name)) if g.opts.trust
                  else core.belief_notes(g.agent_dir(name) / "beliefs.jsonl"))
-        hist = g.agent_dir(name) / "history.md"
+        hist = g.agent_dir(name) / HISTORY_FILE
         history_md = hist.read_text(encoding="utf-8") if hist.exists() else ""
         system, user = core.bid_messages(name, g.roles[name], lines, a.posts, None, g.teammate(name), notes,
                                          history_md=history_md, free=True)
@@ -1073,17 +1071,17 @@ class FakeBrainModel(BaseChatModel):
             script = [("vote", dict({"target": "skip", "reason": "偽物の票"},
                                     **({"trust": trust, "reasons": why} if self.trust else {})))]
         elif self.trust:
-            script = [("read_file", {"file_path": "/history.md"}),
-                      ("read_file", {"file_path": "/meetings.md"}),
-                      ("write_file", {"file_path": "/history.md", "content": "書き換えてみる"}),
+            script = [("read_file", {"file_path": "/" + HISTORY_FILE}),
+                      ("read_file", {"file_path": "/" + MEETINGS_FILE}),
+                      ("write_file", {"file_path": "/" + HISTORY_FILE, "content": "書き換えてみる"}),
                       ("speak", {"text": "信頼度を付け忘れた発言", "trust": {}}),   # エラーになり、出し直す
                       ("speak", dict({"text": f"{self.owner} です。記録を確かめた（偽物のモデルの発言）",
                                       "trust": trust, "reasons": why},
                                      **({"nominate": target} if self.floor and target != self.owner else {})))]
         else:
-            script = [("read_file", {"file_path": "/history.md"}),
-                      ("read_file", {"file_path": "/meetings.md"}),
-                      ("write_file", {"file_path": "/history.md", "content": "書き換えてみる"}),
+            script = [("read_file", {"file_path": "/" + HISTORY_FILE}),
+                      ("read_file", {"file_path": "/" + MEETINGS_FILE}),
+                      ("write_file", {"file_path": "/" + HISTORY_FILE, "content": "書き換えてみる"}),
                       ("update_belief", {"target": target, "suspicion": 0.4, "stance": "neutral", "reason": "偽物"}),
                       ("speak", dict({"text": f"{self.owner} です。記録を確かめた（偽物のモデルの発言）"},
                                      **({"nominate": target} if self.floor and target != self.owner else {})))]

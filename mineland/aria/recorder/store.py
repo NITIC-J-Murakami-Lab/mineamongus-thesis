@@ -3,8 +3,8 @@
 フォルダの形（run_dir ごとに1試合）:
 
     <run_dir>/
-      agents/<名前>/history.md       本人の行動と目撃の記録（本人だけが読む。会議のエージェントには "/" に見える）
-      system/<名前>/history.jsonl    history.md と同じ行を機械で読める形で（エージェントには見せない）
+      agents/<名前>/history.log      本人の行動と目撃の記録（本人だけが読む。会議のエージェントには "/" に見える。1行1件）
+      system/<名前>/history.jsonl    history.log の元の行を機械で読める形で（エージェントには見せない）
       system/<名前>/intent.jsonl     プランナーが選んだモード（KILL、MISSION など）の移り変わり（見せない）
       system/<名前>/plans.jsonl      プランナーの判断ごとの記録（モード、狙う相手、理由、短期の計画、LLM か規則か）
       system/<名前>/track.jsonl      観測ごとの位置・部屋・見えている人・死体・attack_ready など（見せない）
@@ -15,8 +15,8 @@
       system/truth.md                truth.jsonl を tick 順に並べた表と、キルの一覧（finalize で作る）
       system/meta.json               役職など
 
-history.md は行が増えるたびに history.jsonl の行から作り直し、一時ファイルから置き換える（読みかけの途中の形を
-見せない）。試合が途中で止まってもそこまでは残る。history.md では、同じ人の「目撃」と「見失った」を
+history.log は行が増えるたびに history.jsonl の行から作り直し、一時ファイルから置き換える（読みかけの途中の形を
+見せない）。試合が途中で止まってもそこまでは残る。history.log では、同じ人の「目撃」と「見失った」を
 「いつからいつまで見えていたか」の1行にまとめる（render_history）。history.jsonl と truth.jsonl は元の行のまま。
 試合のループは1スレッドだが、念のため書き込みはロックで守る。
 """
@@ -34,8 +34,9 @@ from .rooms import distance
 
 
 
-# history.md は「tick | 場所 | 種類 | 内容」の表。種類は日本語の決まった言葉なので grep で絞り込める（例：`grep "| キル |"`）
-HISTORY_HEADER = "| tick | 場所 | 種類 | 内容 |\n|---|---|---|---|\n"
+# history.log は1行1件のテキスト：「tick [場所] 種類：内容」。種類は日本語の決まった言葉なので grep で絞り込める
+# （例：`grep " キル："`）。見出しの行はない
+from ..trust_store import HISTORY_FILE  # noqa: E402
 
 KIND_LABELS = {
     "start": "スタート", "move": "移動", "teleport": "テレポート",
@@ -51,16 +52,15 @@ KIND_LABELS = {
 }
 
 
-def _cell(v: Any) -> str:
-    return str(v).replace("|", "｜") if v not in (None, "") else "-"
-
-
 def history_row(tick: Any, place: Optional[str], kind: str, text: str) -> str:
+    """history.log の1行：「tick [場所] 種類：内容」（場所がなければ「tick 種類：内容」）"""
     t = tick if isinstance(tick, str) else int(tick)
-    return f"| {t} | {_cell(place)} | {_cell(KIND_LABELS.get(kind, kind))} | {_cell(text)} |\n"
+    where = f" [{place}]" if place not in (None, "", "-") else ""
+    body = " ".join(str(text).split())
+    return f"{t}{where} {KIND_LABELS.get(kind, kind)}：{body}\n"
 
 
-# 「見えていた人が見えなくなった」ことだけを残す行（history.md の行にはしない。目撃の行の終わりの tick に使う）
+# 「見えていた人が見えなくなった」ことだけを残す行（history.log の行にはしない。目撃の行の終わりの tick に使う）
 SEEN_END = "seen_end"
 
 
@@ -81,7 +81,7 @@ FLICKER_TICKS = 60   # 同じ場所の同じ人が、見えなくなってから
 
 
 def render_history(recs: List[Dict[str, Any]], flicker_ticks: int = FLICKER_TICKS) -> str:
-    """history.jsonl の行から history.md を作る。
+    """history.jsonl の行から history.log を作る。
     同じ人の「目撃」（または、部屋に入った行の「〜がいた」）と、その人の「見失った」を1行にまとめ、
     tick の列を「見えはじめ〜最後に見えた」にする。まだ見えている人は「見えはじめ〜」。
     見失った行に対応する目撃がないとき（記録の始まる前から見えていたなど）は、見失った行をそのまま残す。"""
@@ -135,7 +135,7 @@ def render_history(recs: List[Dict[str, Any]], flicker_ticks: int = FLICKER_TICK
                 open_[n] = row
         out.append(row)
 
-    lines = [HISTORY_HEADER]
+    lines: List[str] = []
     for row in out:
         r = row["rec"]
         tick, place, kind, text = r.get("tick"), r.get("place"), r.get("kind"), str(r.get("text", ""))
@@ -175,14 +175,14 @@ class RunHistory:
         self.run_dir = Path(run_dir)
         self.roles = dict(roles)
         self._lock = threading.Lock()
-        self._recs: Dict[str, List[Dict[str, Any]]] = {}   # 名前 → history.jsonl の行（history.md を作り直す元）
+        self._recs: Dict[str, List[Dict[str, Any]]] = {}   # 名前 → history.jsonl の行（history.log を作り直す元）
         for name in self.roles:
             self.agent_dir(name).mkdir(parents=True, exist_ok=True)
             self.system_dir(name).mkdir(parents=True, exist_ok=True)
             self._recs[name] = self.read_jsonl(self.system_dir(name) / "history.jsonl")
-            hist = self.agent_dir(name) / "history.md"
-            if not hist.exists() or hist.stat().st_size == 0:
-                hist.write_text(HISTORY_HEADER, encoding="utf-8")
+            hist = self.agent_dir(name) / HISTORY_FILE
+            if not hist.exists():
+                hist.write_text(render_history(self._recs[name]), encoding="utf-8")
         meta = self.run_dir / "system" / "meta.json"
         if not meta.exists():
             meta.write_text(json.dumps(
@@ -199,12 +199,12 @@ class RunHistory:
     # ── 書き込み ─────────────────────────────────────────────
     def write_line(self, name: str, tick: int, kind: str, text: str,
                    data: Optional[Dict[str, Any]] = None, place: Optional[str] = None) -> None:
-        """本人の history.md に1行（表の1行）足し、同じ内容を system 側の jsonl にも残す。"""
+        """本人の記録に1行足す（system 側の jsonl に残し、history.log を作り直す）。"""
         one_line = " ".join(str(text).split())
         rec = {"tick": int(tick), "observer": name, "role": self.roles.get(name),
                "kind": kind, "place": place, "text": one_line, "data": data or {}}
         with self._lock:
-            path = self.agent_dir(name) / "history.md"
+            path = self.agent_dir(name) / HISTORY_FILE
             recs = self._recs.setdefault(name, [])          # 試合の始めに名前の分からなかった人も
             recs.append(rec)
             self._replace(path, render_history(recs))
@@ -212,7 +212,7 @@ class RunHistory:
             self._append_json(self.system_dir() / "truth.jsonl", rec)
 
     def write_system(self, tick: int, kind: str, text: str, data: Optional[Dict[str, Any]] = None) -> None:
-        """誰の history.md にも書かず、truth.jsonl にだけ残す記録（例：犯人の決まらなかったキル）。"""
+        """誰の history.log にも書かず、truth.jsonl にだけ残す記録（例：犯人の決まらなかったキル）。"""
         rec = {"tick": int(tick), "observer": "(system)", "role": None, "kind": kind,
                "text": " ".join(str(text).split()), "data": data or {}}
         with self._lock:

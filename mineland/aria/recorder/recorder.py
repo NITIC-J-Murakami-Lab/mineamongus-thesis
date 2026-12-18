@@ -14,7 +14,7 @@ mode はプランナーが選んだモード（公式の AriaAgent._last_mode。
 plan はプランナーの最新の判断（公式の planner._history の最後の要素。"mode"、"target" など）。
 LLM を使わないエージェントでは、どちらも None でよい。
 
-書く行（本人の history.md。「tick | 場所 | 種類 | 内容」の表の1行）:
+書く行（本人の history.log。「tick [場所] 種類：内容」の1行）:
     自分の行動 : スタート、部屋の移動、タスクの開始・完了・中断（インポスターは「ふり」）、
                 キル、通報、死亡、会議の開始・終了、投票の結果
     目撃       : 人が見えた・見えなくなった（どこからどこへ行ったか）、
@@ -254,7 +254,7 @@ class ActionRecorder:
 
     def _end_seen(self, tick: int, names: Optional[Iterable[str]] = None, why: str = "") -> None:
         """「見えなくなった」とは書かずに目撃を忘れるとき（自分が部屋を移った・会議・テレポート・被害者）。
-        history.md の行にはしないが、目撃の行の終わり（最後に見えた tick）に使うので seen_end として残す"""
+        history.log の行にはしないが、目撃の行の終わり（最後に見えた tick）に使うので seen_end として残す"""
         for n in sorted(list(self._seen) if names is None else names):
             s = self._seen.pop(n, None)
             if s is not None:
