@@ -45,10 +45,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .rooms import HALLWAY, distance, room_of
-from .store import RunHistory, nearest
+from .store import SEEN_END, RunHistory, nearest
 
 Pos = Tuple[float, float, float]
 
@@ -210,7 +210,7 @@ class ActionRecorder:
             self._meeting_end(tick, pos)
         elif phase == 1 and self._phase == 0:
             self._flush_pending()
-            self._seen.clear()  # 会議の間は目撃を数えない
+            self._end_seen(tick, why="会議")  # 会議の間は目撃を数えない
 
         self._ghost_check(tick, state, phase)
 
@@ -242,7 +242,7 @@ class ActionRecorder:
         self._flush_pending()
 
     # ── 書き出し ─────────────────────────────────────────────
-    _LIGHT = ("seen", "lost")  # 部屋に入った行を早めに書き出させない、軽い行
+    _LIGHT = ("seen", "lost", SEEN_END)  # 部屋に入った行を早めに書き出させない、軽い行
 
     def _emit(self, tick: int, kind: str, text: str, **data: Any) -> None:
         if self._pending:
@@ -251,6 +251,15 @@ class ActionRecorder:
                 return
             self._flush_pending(early=tick < self._pending.deadline)
         self.store.write_line(self.name, tick, kind, text, data, place=self._row_place(data))
+
+    def _end_seen(self, tick: int, names: Optional[Iterable[str]] = None, why: str = "") -> None:
+        """「見えなくなった」とは書かずに目撃を忘れるとき（自分が部屋を移った・会議・テレポート・被害者）。
+        history.md の行にはしないが、目撃の行の終わり（最後に見えた tick）に使うので seen_end として残す"""
+        for n in sorted(list(self._seen) if names is None else names):
+            s = self._seen.pop(n, None)
+            if s is not None:
+                self._emit(tick, SEEN_END, f"{n} の目撃の終わり（{why}）", player=n, first_tick=s.first_tick,
+                           last_tick=s.last_tick, last_room=s.last_room, why=why)
 
     def _row_place(self, data: Dict[str, Any]) -> str:
         """表の「場所」の列。出来事の場所（キル・死体・タスク）があればそれ、会議中は「会議」、ほかは自分のいる場所。
@@ -357,7 +366,7 @@ class ActionRecorder:
         self._hall_from = None
         self._cand, self._cand_count = None, 0
         self._last_move_tick = tick
-        self._seen.clear()
+        self._end_seen(tick, why="テレポート")
         self._emit(tick, "teleport", f"{before} から {self._place()} に移された（テレポート）",
                    room=self._room)
 
@@ -454,22 +463,26 @@ class ActionRecorder:
             if (tick - s.last_tick <= self.cfg.victim_window_ticks
                     and any(distance(k[0], s.last_pos) <= 3.0 for k in self._corpse_cands)):
                 continue  # すぐそばに死体らしきものがある。死体が確定するまで待つ（被害者かもしれない）
-            self._seen.pop(n)
             moved = distance(s.first_pos, s.last_pos)
             info = dict(player=n, first_room=s.first_room, last_room=s.last_room,
                         first_tick=s.first_tick, last_tick=s.last_tick, moved=round(moved, 1))
+            if not (s.last_room != s.first_room
+                    or (moved < self.cfg.stay_radius and s.last_tick - s.first_tick >= self.cfg.stay_ticks)) and (
+                    self._last_move_tick is not None and self._last_move_tick >= s.last_tick - self.cfg.lost_after_ticks
+                    and s.last_room != self._room):
+                self._end_seen(tick, [n], why="自分が部屋を移った")  # 見えなくなっただけ。「見失った」とは書かない
+                continue
+            self._seen.pop(n)
             if s.last_room != s.first_room:
                 self._emit(tick, "lost", f"{n} が {s.first_label} から {s.last_label} の方へ移動していった", **info)
             elif moved < self.cfg.stay_radius and s.last_tick - s.first_tick >= self.cfg.stay_ticks:
                 self._emit(tick, "lost", f"{n} は {s.last_label} でしばらくその場にとどまっていた", **info)
-            elif (self._last_move_tick is not None and self._last_move_tick >= s.last_tick - self.cfg.lost_after_ticks
-                  and s.last_room != self._room):
-                continue  # 自分が部屋を移ったから見えなくなっただけ。書かない
             else:
-                plain.setdefault(s.last_label, []).append(n)
-        for r, names in sorted(plain.items()):
+                plain.setdefault(s.last_label, []).append((n, s.last_tick))
+        for r, items in sorted(plain.items()):
+            names = [n for n, _ in items]
             self._emit(tick, "lost", f"{_names(names)} が見えなくなった（最後に見たのは {r}）",
-                       players=names, last_room=r)
+                       players=names, last_room=r, last_ticks={n: t for n, t in items})
 
     # ── 死体・キル ─────────────────────────────────────────────
     def record_kill(self, tick: int, victim: str, victim_pos: Optional[Pos], evidence: str,
@@ -507,7 +520,7 @@ class ActionRecorder:
                    evidence=evidence, dist=dist, candidates=candidates or [], shared_with=shared_with or [],
                    kill_tick=kill_tick if late else tick)
         self._my_kill = (tick, victim_pos or self._last_pos)
-        self._seen.pop(victim, None)
+        self._end_seen(tick, [victim], why="キル")
 
     def record_note(self, tick: int, kind: str, text: str, **data: Any) -> None:
         """RecordingEnv が後から分かったこと（キルの待ち時間から分かった犯人など）を、本人の記録に書き足す。"""
@@ -561,7 +574,7 @@ class ActionRecorder:
             self._emit(first_tick, "corpse", text, victim=victim, place=place, seen_from=here, nearby=others,
                        pos=[round(v, 1) for v in cp])
             if victim:
-                self._seen.pop(victim, None)
+                self._end_seen(first_tick, [victim], why="死体")
 
     def _guess_victim(self, tick: int, cp: Pos, visible: Dict[str, Any], radius: float = 3.0) -> Optional[str]:
         """cp のすぐそばで、少し前まで見えていて今は見えない人。いなければ None（名前は書かない）。"""
@@ -743,6 +756,6 @@ class ActionRecorder:
         self._room = room_of(pos) if pos else self._room
         self._hall_from = None
         self._cand, self._cand_count = None, 0
-        self._seen.clear()
+        self._end_seen(tick, why="会議")
         self._emit(tick, "meeting_end", f"会議{self._meeting_no}が終わった。{self._place()} から探索を再開した",
                    meeting=self._meeting_no)

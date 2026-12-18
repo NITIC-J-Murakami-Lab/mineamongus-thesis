@@ -42,6 +42,7 @@ def system_prompt(name: str, role: str, mate: str = "") -> str:
 
 def user_prompt(prev: Dict[str, int], rows: List[dict], targets: Sequence[str], tick: int) -> str:
     table = ["| tick | 場所 | 種類 | 内容 |", "|---|---|---|---|"]
+    rows = [r for r in rows if r.get("kind") != "seen_end"]   # 目撃の終わりの印（history.md の行にもしない）
     for r in rows[-MAX_ROWS:]:
         text = str(r.get("text", "")).replace("|", "｜")
         table.append(f"| {r.get('tick')} | {r.get('place') or '-'} | {KIND_LABELS.get(r.get('kind'), r.get('kind'))} | {text} |")

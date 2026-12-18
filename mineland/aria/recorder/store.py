@@ -15,13 +15,16 @@
       system/truth.md                truth.jsonl を tick 順に並べた表と、キルの一覧（finalize で作る）
       system/meta.json               役職など
 
-history.md は1行ずつ追記して毎回 flush するので、試合が途中で止まってもそこまでは残る。
+history.md は行が増えるたびに history.jsonl の行から作り直し、一時ファイルから置き換える（読みかけの途中の形を
+見せない）。試合が途中で止まってもそこまでは残る。history.md では、同じ人の「目撃」と「見失った」を
+「いつからいつまで見えていたか」の1行にまとめる（render_history）。history.jsonl と truth.jsonl は元の行のまま。
 試合のループは1スレッドだが、念のため書き込みはロックで守る。
 """
 
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -52,8 +55,118 @@ def _cell(v: Any) -> str:
     return str(v).replace("|", "｜") if v not in (None, "") else "-"
 
 
-def history_row(tick: int, place: Optional[str], kind: str, text: str) -> str:
-    return f"| {int(tick)} | {_cell(place)} | {_cell(KIND_LABELS.get(kind, kind))} | {_cell(text)} |\n"
+def history_row(tick: Any, place: Optional[str], kind: str, text: str) -> str:
+    t = tick if isinstance(tick, str) else int(tick)
+    return f"| {t} | {_cell(place)} | {_cell(KIND_LABELS.get(kind, kind))} | {_cell(text)} |\n"
+
+
+# 「見えていた人が見えなくなった」ことだけを残す行（history.md の行にはしない。目撃の行の終わりの tick に使う）
+SEEN_END = "seen_end"
+
+
+def _lost_tail(r: Dict[str, Any], seen_label: Optional[str]) -> str:
+    """見失った行から、目撃の行の後ろに足す一言（名前を除いた部分）"""
+    d = r.get("data") or {}
+    text = str(r.get("text", ""))
+    n = d.get("player")
+    if n and text.startswith(f"{n} が "):           # 「X が A から B の方へ移動していった」
+        return text[len(n) + 3:].split(" から ", 1)[-1] if " から " in text else text[len(n) + 3:]
+    if n and text.startswith(f"{n} は "):           # 「X は B でしばらくその場にとどまっていた」
+        return text[len(n) + 3:]
+    last = d.get("last_room")
+    return f"最後に見たのは {last}" if last and seen_label and last != seen_label else ""
+
+
+FLICKER_TICKS = 60   # 同じ場所の同じ人が、見えなくなってからこの時間（3 秒）以内にまた見えたら、同じ目撃の続きにする
+
+
+def render_history(recs: List[Dict[str, Any]], flicker_ticks: int = FLICKER_TICKS) -> str:
+    """history.jsonl の行から history.md を作る。
+    同じ人の「目撃」（または、部屋に入った行の「〜がいた」）と、その人の「見失った」を1行にまとめ、
+    tick の列を「見えはじめ〜最後に見えた」にする。まだ見えている人は「見えはじめ〜」。
+    見失った行に対応する目撃がないとき（記録の始まる前から見えていたなど）は、見失った行をそのまま残す。"""
+    out: List[Dict[str, Any]] = []
+    open_: Dict[str, Dict[str, Any]] = {}          # 名前 → まだ閉じていない目撃（out の要素）
+    closed: Dict[str, Dict[str, Any]] = {}         # 名前 → いちばん最近に閉じた目撃（見え隠れをつなぐ用）
+
+    def close(n: str, end: Any, tail: str = "") -> bool:
+        row = open_.pop(n, None)
+        if row is None:
+            return False
+        row["people"][n] = (end, tail)
+        closed[n] = row
+        return True
+
+    for r in recs:
+        kind, d = r.get("kind"), r.get("data") or {}
+        if kind == SEEN_END:
+            close(str(d.get("player")), d.get("last_tick", r.get("tick")))
+            continue
+        if kind == "lost":
+            names = [d["player"]] if d.get("player") else list(d.get("players") or [])
+            last_ticks = d.get("last_ticks") or {}
+            rest = []
+            for n in names:
+                row = open_.get(n)
+                end = d.get("last_tick") if d.get("player") else last_ticks.get(n, r.get("tick"))
+                if row is None or not close(n, end, _lost_tail(r, row.get("label"))):
+                    rest.append(n)
+            if rest:                                # 対応する目撃がない人は、元の行を残す
+                out.append({"rec": r, "people": None})
+            continue
+        row = {"rec": r, "people": None}
+        names = d.get("players") if kind == "seen" else d.get("present")
+        if kind == "seen" and names and len(names) == 1 and flicker_ticks > 0:
+            n, prev = names[0], closed.get(names[0])
+            pv = prev["people"].get(n) if prev else None
+            if (prev is not None and n not in open_ and prev["rec"].get("kind") == "seen"
+                    and len(prev["people"]) == 1 and prev.get("label") == d.get("room")
+                    and pv and pv[0] is not None and int(r.get("tick", 0)) - int(pv[0]) <= flicker_ticks):
+                prev["people"][n] = None           # 少し見えなくなっただけ。前の目撃の続きにする
+                open_[n] = prev
+                continue
+        if names:
+            row["people"] = {}
+            row["label"] = d.get("room") if kind == "seen" else None
+            for n in names:
+                if n in open_:                      # 前の目撃が閉じていなかった（ふつうは起きない）
+                    close(n, None)
+                row["people"][n] = None
+                open_[n] = row
+        out.append(row)
+
+    lines = [HISTORY_HEADER]
+    for row in out:
+        r = row["rec"]
+        tick, place, kind, text = r.get("tick"), r.get("place"), r.get("kind"), str(r.get("text", ""))
+        ppl = row["people"]
+        if not ppl:
+            lines.append(history_row(tick, place, kind, text))
+            continue
+        groups: Dict[tuple, List[str]] = {}
+        for n, v in ppl.items():
+            groups.setdefault(v if v is not None else (None, ""), []).append(n)
+        if kind == "seen":
+            label = row.get("label") or place
+            for (end, tail), names in groups.items():
+                t = f"{tick}〜{end}" if end is not None and int(end) > int(tick) else (
+                    f"{tick}" if end is not None else f"{tick}〜")
+                who = " と ".join(sorted(names))
+                body = f"{label} で {who} を見た" if text.startswith(f"{label} で ") else f"{label} にいる {who} を見た"
+                if end is None:
+                    body += "（まだ見えている）"
+                elif tail:
+                    body += f"。{tail}"
+                lines.append(history_row(t, place, kind, body))
+        else:                                       # 部屋に入った・スタートの行：「〜がいた」の後ろに見えていた間を足す
+            parts = []
+            for (end, tail), names in groups.items():
+                who = "" if len(groups) == 1 else " と ".join(sorted(names)) + " は "
+                seg = (f"{who}まだ見えている" if end is None else
+                       f"{who}すぐ見えなくなった" if int(end) <= int(tick) else f"{who}{end} まで見えていた")
+                parts.append(seg + (f"。{tail}" if tail else ""))
+            lines.append(history_row(tick, place, kind, f"{text}（{'／'.join(parts)}）"))
+    return "".join(lines)
 
 
 class RunHistory:
@@ -62,9 +175,11 @@ class RunHistory:
         self.run_dir = Path(run_dir)
         self.roles = dict(roles)
         self._lock = threading.Lock()
+        self._recs: Dict[str, List[Dict[str, Any]]] = {}   # 名前 → history.jsonl の行（history.md を作り直す元）
         for name in self.roles:
             self.agent_dir(name).mkdir(parents=True, exist_ok=True)
             self.system_dir(name).mkdir(parents=True, exist_ok=True)
+            self._recs[name] = self.read_jsonl(self.system_dir(name) / "history.jsonl")
             hist = self.agent_dir(name) / "history.md"
             if not hist.exists() or hist.stat().st_size == 0:
                 hist.write_text(HISTORY_HEADER, encoding="utf-8")
@@ -90,10 +205,9 @@ class RunHistory:
                "kind": kind, "place": place, "text": one_line, "data": data or {}}
         with self._lock:
             path = self.agent_dir(name) / "history.md"
-            if not path.exists() or path.stat().st_size == 0:  # 試合の始めに名前の分からなかった人
-                path.parent.mkdir(parents=True, exist_ok=True)
-                self._append(path, HISTORY_HEADER)
-            self._append(path, history_row(tick, place, kind, one_line))
+            recs = self._recs.setdefault(name, [])          # 試合の始めに名前の分からなかった人も
+            recs.append(rec)
+            self._replace(path, render_history(recs))
             self._append_json(self.system_dir(name) / "history.jsonl", rec)
             self._append_json(self.system_dir() / "truth.jsonl", rec)
 
@@ -137,6 +251,16 @@ class RunHistory:
         with open(path, "a", encoding="utf-8") as f:
             f.write(text)
             f.flush()
+
+    @staticmethod
+    def _replace(path: Path, text: str) -> None:
+        """一時ファイルに書いてから置き換える（読む側が書きかけの途中を見ないように）"""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+        os.replace(tmp, path)
 
     def _append_json(self, path: Path, rec: Dict[str, Any]) -> None:
         self._append(path, json.dumps(rec, ensure_ascii=False, default=_jsonable) + "\n")

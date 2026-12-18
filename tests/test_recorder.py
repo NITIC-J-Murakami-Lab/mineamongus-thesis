@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mineland.aria.recorder import ActionRecorder, RecorderConfig, RecordingEnv, RunHistory  # noqa: E402
 from mineland.aria.recorder.rooms import pos_to_room  # noqa: E402
+from mineland.aria.recorder.store import KIND_LABELS, SEEN_END  # noqa: E402
 
 CAFE = (90.0, 66.0, 75.0)
 ADMIN = (107.0, 66.0, 75.0)
@@ -56,11 +57,18 @@ def rec(name, role, hist, cfg=None, teleport=False):
 
 
 def rows(hist, name):
-    """history.md の表の行を (tick, 場所, 種類, 内容) で返す（見出しの2行は除く）。"""
+    """記録係が書いた行（history.jsonl）を (tick, 場所, 種類, 内容) で返す。目撃の終わりの印（seen_end）は除く。
+    history.md は目撃と見失ったを1行にまとめた形なので、記録係の出来事はこちらで確かめる（md_rows を参照）。"""
+    return [(r["tick"], r["place"] or "-", KIND_LABELS.get(r["kind"], r["kind"]), r["text"])
+            for r in hist.read_jsonl(hist.system_dir(name) / "history.jsonl") if r["kind"] != SEEN_END]
+
+
+def md_rows(hist, name):
+    """history.md の表の行を (tick の列, 場所, 種類, 内容) で返す（見出しの2行は除く）。"""
     out = []
     for ln in (hist.agent_dir(name) / "history.md").read_text(encoding="utf-8").splitlines()[2:]:
         cells = [c.strip() for c in ln.strip().strip("|").split("|")]
-        out.append((int(cells[0]), cells[1], cells[2], cells[3]))
+        out.append(tuple(cells))
     return out
 
 
@@ -69,7 +77,7 @@ def lines(hist, name):
 
 
 def kinds(hist, name):
-    return [r["kind"] for r in hist.read_jsonl(hist.system_dir(name) / "history.jsonl")]
+    return [r["kind"] for r in hist.read_jsonl(hist.system_dir(name) / "history.jsonl") if r["kind"] != SEEN_END]
 
 
 def test_room_table_matches_expected_points():
@@ -1113,3 +1121,80 @@ def test_raw_corpses_keep_in_sight_for_track():
                                 "in_sight": False}, {"name": "Steve", "in_sight": True}]}
     assert _raw_corpses(obs) == [{"pos": [1.0, 2.0, 3.0], "dist": 7.3, "in_sight": False}]
     assert _raw_corpses({}) == []
+
+
+# ── history.md：目撃と見失ったを1行にまとめる ─────────────────────────────
+
+def test_md_merges_sighting_and_lost_into_one_row(hist):
+    cfg = RecorderConfig(lost_after_ticks=20)
+    r = rec("Steve", "crewmate", hist, cfg)
+    r.observe(state(0, CAFE))
+    r.observe(state(100, CAFE, [player("James", (92, 66, 70))]))
+    r.observe(state(105, CAFE, [player("James", (101, 66, 66))]))
+    r.observe(state(110, CAFE, [player("James", HALL)]))
+    r.observe(state(120, CAFE))
+    r.observe(state(130, CAFE))
+    r.close()
+    md = md_rows(hist, "Steve")
+    assert ("100〜110", "Cafeteria", "目撃", "Cafeteria で James を見た。Cafeteria の外の Hallway の方へ移動していった") in md
+    assert "見失った" not in [k for _, _, k, _ in md]
+    assert kinds(hist, "Steve").count("lost") == 1      # history.jsonl は元の行のまま
+
+
+def test_md_still_visible_and_plain_lost(hist):
+    r = rec("Steve", "crewmate", hist, RecorderConfig(lost_after_ticks=20))
+    r.observe(state(0, STORAGE))
+    r.observe(state(100, STORAGE, [player("Noah", (116, 66, 81))]))
+    assert md_rows(hist, "Steve")[-1] == ("100〜", "Storage", "目撃", "Storage で Noah を見た（まだ見えている）")
+    r.observe(state(110, STORAGE, [player("Noah", (116, 66, 81))]))
+    r.observe(state(140, STORAGE))
+    r.close()
+    assert ("100〜110", "Storage", "目撃", "Storage で Noah を見た") in md_rows(hist, "Steve")
+
+
+def test_md_flicker_is_one_row():
+    from mineland.aria.recorder.store import render_history
+    seen = lambda t: {"tick": t, "kind": "seen", "place": "Storage", "text": "Storage で Noah を見た",
+                      "data": {"players": ["Noah"], "room": "Storage"}}
+    lost = lambda t, last: {"tick": t, "kind": "lost", "place": "Storage", "text": "Noah が見えなくなった（最後に見たのは Storage）",
+                            "data": {"players": ["Noah"], "last_room": "Storage", "last_ticks": {"Noah": last}}}
+    md = render_history([seen(100), lost(130, 110), seen(150), lost(220, 200), seen(400), lost(430, 410)])
+    body = md.splitlines()[2:]
+    assert body == ["| 100〜200 | Storage | 目撃 | Storage で Noah を見た |",   # 40 tick の見え隠れはつなぐ
+                    "| 400〜410 | Storage | 目撃 | Storage で Noah を見た |"]  # 200 tick 空いたら別の目撃
+
+
+def test_md_room_entry_row_gets_how_long_people_stayed_in_view():
+    from mineland.aria.recorder.store import render_history
+    recs = [{"tick": 10, "kind": "move", "place": "Cafeteria", "text": "Admin から Cafeteria に入った。Ethan と Olivia がいた",
+             "data": {"room": "Cafeteria", "present": ["Ethan", "Olivia"]}},
+            {"tick": 60, "kind": "lost", "place": "Cafeteria", "text": "Olivia が Cafeteria から Admin の方へ移動していった",
+             "data": {"player": "Olivia", "first_tick": 10, "last_tick": 40}},
+            {"tick": 70, "kind": "seen_end", "place": "Cafeteria", "text": "",
+             "data": {"player": "Ethan", "last_tick": 55}}]
+    body = render_history(recs).splitlines()[2:]
+    assert body == ["| 10 | Cafeteria | 移動 | Admin から Cafeteria に入った。Ethan と Olivia がいた"
+                    "（Ethan は 55 まで見えていた／Olivia は 40 まで見えていた。Admin の方へ移動していった） |"]
+
+
+def test_md_lost_without_sighting_is_kept():
+    from mineland.aria.recorder.store import render_history
+    rec_ = {"tick": 60, "kind": "lost", "place": "Storage", "text": "Noah が見えなくなった（最後に見たのは Storage）",
+            "data": {"players": ["Noah"], "last_room": "Storage"}}
+    assert render_history([rec_]).splitlines()[2:] == [
+        "| 60 | Storage | 見失った | Noah が見えなくなった（最後に見たのは Storage） |"]
+
+
+def test_self_move_ends_sighting_quietly(hist):
+    # 自分が部屋を移ったせいで見えなくなった人は「見失った」と書かないが、目撃の行の終わりは残す
+    r = rec("Steve", "crewmate", hist, RecorderConfig(lost_after_ticks=20))
+    r.observe(state(0, CAFE))
+    r.observe(state(100, CAFE, [player("Noah", (91, 66, 76))]))
+    r.observe(state(105, HALL))
+    for t in (110, 115, 120, 125, 130, 135, 140):
+        r.observe(state(t, STORAGE))
+    r.close()
+    assert "lost" not in kinds(hist, "Steve")
+    ends = [x for x in hist.read_jsonl(hist.system_dir("Steve") / "history.jsonl") if x["kind"] == SEEN_END]
+    assert [(e["data"]["player"], e["data"]["last_tick"]) for e in ends] == [("Noah", 100)]
+    assert ("100", "Cafeteria", "目撃", "Cafeteria で Noah を見た") in md_rows(hist, "Steve")

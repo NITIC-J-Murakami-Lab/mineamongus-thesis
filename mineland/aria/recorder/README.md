@@ -62,14 +62,25 @@ mland = RecordingEnv(mland, history, names=agents_name, agents=agents)
 | 521 | Cafeteria | スタート | ゲームが始まった。Cafeteria にいた。Jason と Steve がいた |
 | 900 | Cafeteria | タスク開始 | Cafeteria でタスクを始めた |
 | 2050 | Storage | 移動 | Cafeteria から Hallway を通って Storage に入った。入ったときには誰も見えなかった |
-| 2080 | Storage | 目撃 | Storage で James を見た |
-| 2200 | Cafeteria の外の Hallway | 目撃 | Cafeteria の外の Hallway にいる Michael を見た |
-| 2400 | Storage | 見失った | James が Storage から Storage の外の Hallway の方へ移動していった |
+| 2080〜2380 | Storage | 目撃 | Storage で James を見た。Storage の外の Hallway の方へ移動していった |
+| 2200〜2230 | Cafeteria の外の Hallway | 目撃 | Cafeteria の外の Hallway にいる Michael を見た |
 | 5744 | 会議 | 会議開始 | 会議1が始まった（Steve が Michael の死体を通報） |
 | 5969 | Communications | キル | tick 5430 ごろ、Communications で Noah をキルした |
 ```
 
-テストや分析では、`system/<名前>/history.jsonl` に同じ内容（`kind` は英語、`place` つき）がある。
+history.md では、同じ人の「目撃」と「見失った」を1行にまとめる（`store.render_history`）。
+- tick の列は「見えはじめ〜最後に見えた」。まだ見えている人は「見えはじめ〜」で、文の後ろに「（まだ見えている）」
+- 見失った行の「どこへ行ったか」「とどまっていた」は、目撃の行の文の後ろに足す
+- 部屋に入った行・スタートの行の「〜がいた」には、後ろに「（648 まで見えていた）」のように見えていた間を足す
+- 同じ場所の同じ人が、見えなくなってから 3 秒（60 tick）以内にまた見えたら、同じ目撃の続きにする
+- 対応する目撃がない見失った行は、そのまま残す
+
+history.md は行が増えるたびに history.jsonl の行から作り直す（一時ファイルから置き換える）。
+「見失った」と書かずに目撃を忘れるとき（自分が部屋を移った・会議・テレポート・キル・死体）は、
+目撃の終わりを `seen_end`（history.md の行にはしない）として history.jsonl に残し、tick の列の終わりに使う。
+game16 の 3 試合と game13〜15 の記録で作り直すと、行は 33%、文字は 29% 減った。
+
+テストや分析では、`system/<名前>/history.jsonl` に元の行（`kind` は英語、`place` つき。まとめる前）がある。
 
 ### 記録する行（`kind`）
 
@@ -78,7 +89,8 @@ mland = RecordingEnv(mland, history, names=agents_name, agents=agents)
 | `start` | スタート | スタートした部屋と、そこにいた人（待機場所からのテレポートを待ってから書く） |
 | `teleport` | テレポート | 試合中にテレポートで移された |
 | `move` | 移動 | 部屋に入った（どこから・Hallway を通ったか・中にいた人） |
-| `seen` / `lost` | 目撃 / 見失った | 人が見えた／見えなくなった（どこからどこへ行ったか、とどまっていたか） |
+| `seen` / `lost` | 目撃 / 見失った | 人が見えた／見えなくなった（どこからどこへ行ったか、とどまっていたか）。history.md では1行にまとめる |
+| `seen_end` | （history.md には出さない） | 「見失った」と書かずに目撃を忘れたとき（自分が部屋を移った・会議・テレポート・キル・死体）の、最後に見えた tick |
 | `mission_start` / `mission_done` / `mission_stop` | タスク開始 / タスク完了 / タスク中断 | タスクの開始・完了・中断（クルー。`doing_mission` の変化で判定。タスクの番号は文に書かない） |
 | `fake_mission_start` / `fake_mission_end` | タスクのふり / タスクのふり終了 | タスクをするふり（インポスター。`MISSION` モードか `doing_mission`） |
 | `kill` / `kill_shared` | キル / キル（共同） | キルした（インポスター。下の「キルの判定」で犯人と決まった本人だけ。そのとき見えていた人も書く） |
