@@ -54,7 +54,7 @@ python prompt_render.py --check                               # 書いたもの�
 - **段落を分けずに文をつなぐときは `<span>`、段落を分けるときは `<p>`**（`<p>` と `<p>` の間には空行が入る）。
   今のプロンプトは 1 段落なので、今と同じにするなら `<span>` か地の文で書く。
 - **条件は `if`。** `<span if="trust">…</span>`。`else` はないので、反対の条件を並べる：
-  `<span if="trust">A</span><span if="!trust">B</span>`。「かつ」は `&amp;&amp;`（XML の中なので `&` を `&amp;` と書く）。
+  `<span if="trust">A</span><span if="!trust">B</span>`。「かつ」は `&&`、「または」は `||`、「でない」は `!`（`&amp;&amp;` と書くとエラーになる）。
   条件が偽なら、その要素ごと消える（空白も空行も残らない）。
 - **値は `{{ name }}`。** 書き間違い・渡し忘れはエラーで止まる（`ReadError: nam is not defined`）。
 - **値の中の改行は消える。** 改行を残したい値は `<span whiteSpace="pre">{{ rules }}</span>` のように囲む。

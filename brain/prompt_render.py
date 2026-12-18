@@ -42,7 +42,7 @@ class PromptError(RuntimeError):
 # ──────────────────────────────────────────────
 _JA = r"\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff\uff00-\uffef"   # 全角記号・かな・漢字・全角英数
 _JA_PUNCT = "。、！？）」』】：；"
-_JA_SPACE = re.compile(rf"(?<=[{_JA}]) (?=[{_JA}])|(?<=[{_JA_PUNCT}]) ")
+_JA_SPACE = re.compile(rf"(?<=[{_JA}]) +(?=[{_JA}])|(?<=[{_JA_PUNCT}]) +")
 
 
 def join_ja(text: str) -> str:

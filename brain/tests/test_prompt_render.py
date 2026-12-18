@@ -17,6 +17,7 @@ def test_join_ja_keeps_spaces_next_to_ascii():
     assert pr.join_ja("一文目。 二文目。") == "一文目。二文目。"
     assert pr.join_ja("発言は speak ツールで") == "発言は speak ツールで"
     assert pr.join_ja("行える。 speak に") == "行える。speak に"       # 「。」の直後は消す
+    assert pr.join_ja("確かめ、  他の") == "確かめ、他の"          # 空の要素をはさんで空白が 2 つ続いても消す
     assert pr.join_ja("クルー Noah。 /history.log は") == "クルー Noah。/history.log は"
 
 
@@ -47,7 +48,7 @@ def test_one_sentence_per_line_include_and_if(tmp_path):
   <span>あなたは {{ name }}。</span>
   <span>二文目。</span>
   <span if="extra"><include src="../parts/note.poml"/></span>
-  <span if="!extra">部品なし。</span>
+  <span if="!extra && name == 'Noah'">部品なし。</span>
 </poml>
 """)
     assert pr.render("meeting/a.poml", {"name": "Noah", "extra": True}, root=tmp_path) == "あなたは Noah。二文目。部品の文。"
