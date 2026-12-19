@@ -18,7 +18,7 @@ FILES=(
   mineland/aria/trust.py mineland/aria/trust_store.py brain/try_meeting2.py
   mineland/sim/mineflayer/observation_utils.js
   scripts/amongus_2_imposter_6_crewmates_Aria.py scripts/run_batch.py
-  brain/prompt_render.py brain/tests/prompts_golden.json
+  brain/prompt_render.py brain/tests/prompts_golden.json brain/replay_meeting.py
 )
 # 会議のプロンプト（brain/prompts/ の .poml など）は、git にあるものを全部入れる
 while IFS= read -r f; do FILES+=("$f"); done < <(git ls-files brain/prompts)

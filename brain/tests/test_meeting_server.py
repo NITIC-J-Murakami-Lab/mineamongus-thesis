@@ -4,6 +4,7 @@
 """
 
 import json
+import time
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -312,8 +313,14 @@ def run_free(client, alive, tick=5000, step=5, polls=400, chat=None, on_poll=Non
     chat = chat if chat is not None else []
     got = []
     r = None
-    for _ in range(polls):
+    n = 0
+    t_end = time.time() + 60
+    while n < polls:
         r = client.post("/meeting/free", json=state("", chat=chat, alive=alive, tick=tick)).json()
+        if r.get("preparing") and not r["done"] and time.time() < t_end:
+            time.sleep(0.05)   # 会議の始めの準備（信頼度の見直し・プロンプトの展開）が終わるまで、時計を進めない
+            continue
+        n += 1
         for m in r["messages"]:
             chat.append((m["speaker"], m["message"]))
             got.append((tick, m["speaker"]))

@@ -210,6 +210,7 @@ class FreeResponse(BaseModel):
     reason: str = ""
     left_sec: float = 0.0          # 議論の残り時間（秒）
     thinking: list[str] = Field(default_factory=list)       # 考え中の人
+    preparing: bool = False        # 会議の始めの準備中（信頼度の見直し・プロンプトの展開）。まだ誰も考え始めていない
 
 
 class CoachRequest(BaseModel):
@@ -317,8 +318,8 @@ class Game:
         self.usage = core.UsageCounter(self.root / "system" / "brain" / "usage.json")
         # この試合で使ったプロンプトの版（brain/prompts/ の中身のハッシュ。文面を変えた試合と変える前の試合を見分ける）
         (self.root / "system" / "brain" / "prompts.json").write_text(json.dumps(
-            {"version": core.prompts_hash(), "files": sorted(p.relative_to(core.PROMPTS_DIR).as_posix()
-                                                             for p in core.PROMPTS_DIR.rglob("*.poml"))},
+            {"version": core.prompts_hash(), "dir": str(core.prompts_dir()),
+             "files": sorted(p.relative_to(core.prompts_dir()).as_posix() for p in core.prompts_dir().rglob("*.poml"))},
             ensure_ascii=False, indent=1), encoding="utf-8")
         for n in self.players:
             d = self.agent_dir(n)
@@ -908,9 +909,26 @@ def free_worker(g: Game, m: Meeting, ff: FreeFloor, name: str, st: MeetingState)
             a.busy = False
 
 
+def prewarm_prompts(g: Game, st: MeetingState, alive: list[str]) -> None:
+    """会議の始めに、生きている全員の発言のターンと話したい度の system プロンプトを先に展開しておく。
+    プロンプトは brain/prompts/ の POML を展開して作り、初めての組み合わせは 1 回 0.7 秒ほどかかるため、
+    最初の発言が遅れないように（2 回目からは prompt_render が使い回す）"""
+    def one(p: str) -> None:
+        try:
+            system_prompt(g, p, st, "speak")
+            core.bid_messages(p, g.roles[p], [], 0, None, g.teammate(p), "", free=g.opts.floor == "free")
+        except Exception as e:  # noqa: BLE001  先に展開できなくても、ターンの中で展開する
+            print(f"[会議] {p} のプロンプトを先に展開できなかった（{type(e).__name__}: {e}）", flush=True)
+    with ThreadPoolExecutor(max_workers=max(1, len(alive))) as ex:
+        list(ex.map(one, alive))
+
+
 def _free_prepare(g: Game, ff: FreeFloor, st: MeetingState) -> None:
     try:
+        warm = threading.Thread(target=prewarm_prompts, args=(g, st, list(ff.alive)), daemon=True)
+        warm.start()
         start_trust(g, st)
+        warm.join()
     finally:
         ff.ready = True
 
@@ -957,7 +975,7 @@ def free(st: MeetingState) -> FreeResponse:
             free_log(g, dict(meeting=m.no, tick=ff.tick, who="", act="end", reason=ff.reason))
         resp = FreeResponse(messages=[FreeLine(speaker=w, message=t) for w, t in out], done=ff.done, reason=ff.reason,
                             left_sec=max(0.0, (ff.deadline - ff.tick) / TICKS_PER_SEC),
-                            thinking=sorted(p for p in ff.alive if ff.agents[p].busy))
+                            thinking=sorted(p for p in ff.alive if ff.agents[p].busy), preparing=not ff.ready)
     for p in start:
         threading.Thread(target=free_worker, args=(g, m, ff, p, st), daemon=True).start()
     return resp

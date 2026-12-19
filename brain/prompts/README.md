@@ -7,6 +7,9 @@
 
 試合ごとに、使ったプロンプトの版（このフォルダのハッシュ）が `system/brain/prompts.json` に残る。
 
+直したプロンプトを試すときは、このフォルダを写して直し、会議のデモ（`brain/replay_meeting.py --prompts <写したフォルダ>`）で
+同じ会議の場面を回して比べる（`docs/run_game.md` ⑩）。環境変数 `BRAIN_PROMPTS_DIR` でも差し替えられる。
+
 ## フォルダ
 
 ```

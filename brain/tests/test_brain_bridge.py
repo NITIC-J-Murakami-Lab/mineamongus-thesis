@@ -250,6 +250,9 @@ def test_free_poll_returns_speeches_until_done(server, tmp_path):
         sb.get_tick = lambda t=tick: t
         r = bridge.free_poll(sb, "James")
         assert r is not None
+        if r.get("preparing") and not r["done"]:
+            time.sleep(0.05)   # 会議の始めの準備が終わるまで、時計を進めない
+            continue
         for m in r["messages"]:
             assert m["speaker"] in bridge.players
             log.append(f"<{m['speaker']}> {m['message']}")   # 試合側がチャットに流したつもり
@@ -278,6 +281,9 @@ def test_human_player_is_heard_but_not_played(server, tmp_path):
         sb = builder(log=log)
         sb.get_tick = lambda t=tick: t
         r = bridge.free_poll(sb, "James")
+        if r.get("preparing") and not r["done"]:
+            time.sleep(0.05)   # 会議の始めの準備が終わるまで、時計を進めない
+            continue
         for m in r["messages"]:
             spoke.append(m["speaker"])
             log.append(f"<{m['speaker']}> {m['message']}")

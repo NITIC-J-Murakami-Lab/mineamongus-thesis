@@ -31,7 +31,25 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+import os  # noqa: E402
+
+DEFAULT_PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+# 使うプロンプトのフォルダ。環境変数 BRAIN_PROMPTS_DIR か set_prompts_dir() で差し替えられる（比べる実験用）
+PROMPTS_DIR = Path(os.environ.get("BRAIN_PROMPTS_DIR") or DEFAULT_PROMPTS_DIR).resolve()
+
+
+def set_prompts_dir(path) -> Path:
+    """これから展開するプロンプトのフォルダを差し替える（replay_meeting.py --prompts）"""
+    global PROMPTS_DIR
+    p = Path(path).resolve()
+    if not p.is_dir():
+        raise PromptError(f"プロンプトのフォルダがない: {p}")
+    PROMPTS_DIR = p
+    return p
+
+
+def prompts_dir() -> Path:
+    return PROMPTS_DIR
 PROMPT_SUFFIXES = (".poml", ".txt", ".json")   # 版のハッシュに数えるファイル
 
 
@@ -52,8 +70,9 @@ def flatten(src: str) -> str:
     return "".join(line.strip() for line in src.splitlines())
 
 
-def prompts_hash(root: Path = PROMPTS_DIR) -> str:
+def prompts_hash(root: Optional[Path] = None) -> str:
     """プロンプトのフォルダ全体の版（中身が 1 文字でも変われば変わる）。試合の記録に残す"""
+    root = Path(root or PROMPTS_DIR)
     h = hashlib.sha1()
     for p in sorted(Path(root).rglob("*")):
         if p.is_file() and p.suffix in PROMPT_SUFFIXES:
@@ -86,9 +105,9 @@ def _mirror(root: Path, version: str) -> Path:
         return Path(_mirrors[key].name)
 
 
-def render(name: str, context: Optional[dict] = None, *, root: Path = PROMPTS_DIR, cache: bool = True) -> str:
-    """root/name の .poml を context の値で展開した文章"""
-    root = Path(root)
+def render(name: str, context: Optional[dict] = None, *, root: Optional[Path] = None, cache: bool = True) -> str:
+    """root/name の .poml を context の値で展開した文章（root を省くと、今のプロンプトのフォルダ）"""
+    root = Path(root or PROMPTS_DIR)
     path = root / name
     if not path.is_file():
         raise PromptError(f"テンプレートがない: {path}")

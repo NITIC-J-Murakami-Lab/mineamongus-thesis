@@ -19,7 +19,7 @@ VM で、リポジトリのフォルダから実行する。
 cd ~/mineamongus-thesis && git pull && bash scripts/deploy.sh
 ```
 
-最後に `[mineamongus2] 52 個入った（<コミット>）` と出れば OK（`brain/prompts/` のファイルが増えると数も増える）。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
+最後に `[mineamongus2] 53 個入った（<コミット>）` と出れば OK（`brain/prompts/` のファイルが増えると数も増える）。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
 
 - `brain/core.py` と `brain/meeting_server.py` も入れ替わるので、会議サーバー（③）を立てているときは、Ctrl+C して立て直す。
 - 試合やバッチを回している最中には入れない（回している試合のファイルが途中で変わる）。終わってから入れる。
@@ -405,6 +405,38 @@ cd /root/MineLand && python -m mineland.aria.batch batch/eval_v0 batch/eval_v8 -
 - 記録係は人間の目からは記録できないので、人間の `history.log` は空のまま。人間のキルは犯人が「不明」になることがある。
 - ログ（チャット・記録）にはアカウント名が残る。人に渡すときは気をつける。
 
+## ⑩ 会議だけをもう一度回す（会議のデモ）
+
+実戦の試合のログから「会議 N が始まった瞬間」を作り直し、会議だけを回す（`brain/replay_meeting.py`）。
+プロンプトを直したとき、試合を丸ごと回さずに、同じ場面で会議がどう変わるかを比べるためのもの。
+会議サーバーを別に立てる必要はない（デモの中で同じ仕組みを動かす）。API キーは `scripts/.env` から読む。
+
+コンテナの中で、deepagents の環境に切り替えてから。
+
+```bash
+cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 --meeting 1
+```
+
+- `<試合>` は `history/` のある試合のフォルダ（`batch/<名前>/game_<番号>/` や `logs/` の下の試合のフォルダ）。読むだけで書き換えない。
+- `--repeat 5`：同じ会議を 5 回回す（LLM のばらつきを見る）。
+- `--all-meetings`：その試合のすべての会議を、1 つずつ別々に回す。
+- `--prompts <フォルダ>`：プロンプトのフォルダ（`brain/prompts/` の写しを直したもの）を差し替える。
+- `--fake --free-time 5`：偽物のモデルで、API なしに流れだけ確かめる。
+- モデルは試合の `main.log` に残っているもの（`--model` で変えられる）。議論は本番と同じ 120 秒（`--free-time`）。
+
+結果は `brain/runs/replay/<試合>_m<会議>_<時刻>/` にできる。`summary.md` に、実際の会議とデモの会議の数字
+（発言の数・投票先の数・1 位の得票の割合・クルーの票がインポスターに入った数・追放された人）と、両方の発言・投票が並ぶ。
+回ごとの記録は `rep<番号>/`（`transcript.md`・`replay.json`、会議サーバーが書いた `agents/`・`system/`）。
+
+VM に取り出すとき（コンテナの外で）。
+
+```bash
+mkdir -p ~/replay && docker cp mineamongus2:/root/MineLand/brain/runs/replay/. ~/replay/
+```
+
+割り切り：デモの会議の結果は、そのあとの試合には反映しない。会議 2 以降を回すとき、前の会議は実際に起きたものを使う。
+探索中の動きは実戦のログのまま。
+
 ## 付録 A：VM を一から作り直すとき（済んでいる作業の記録）
 
 1. Proxmox で Ubuntu 24.04 の VM を作り、Docker を入れる（途中で `dpkg was interrupted` と出たら
@@ -456,7 +488,7 @@ git pull origin claude/gracious-edison-xauiq1
 コンテナにファイルを入れる（`scripts/deploy.sh` の `FILES` と同じ一覧）。
 
 ```powershell
-foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "mineland/aria/cost.py", "mineland/aria/human_play.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "mineland/aria/recorder/recorder.py", "mineland/aria/recorder/env_wrapper.py", "mineland/aria/recorder/__init__.py", "mineland/aria/trust.py", "mineland/aria/trust_store.py", "brain/try_meeting2.py", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py", "brain/prompt_render.py", "brain/tests/prompts_golden.json")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "mineland/aria/cost.py", "mineland/aria/human_play.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "mineland/aria/recorder/recorder.py", "mineland/aria/recorder/env_wrapper.py", "mineland/aria/recorder/__init__.py", "mineland/aria/trust.py", "mineland/aria/trust_store.py", "brain/try_meeting2.py", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py", "brain/prompt_render.py", "brain/tests/prompts_golden.json", "brain/replay_meeting.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
 ```
 
 会議のプロンプトのフォルダも入れる。

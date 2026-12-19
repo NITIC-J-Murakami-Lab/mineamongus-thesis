@@ -52,7 +52,8 @@ trust_store = _load_trust_store()
 import sys as _sys  # noqa: E402
 if str(Path(__file__).resolve().parent) not in _sys.path:
     _sys.path.insert(0, str(Path(__file__).resolve().parent))
-from prompt_render import PROMPTS_DIR, PromptError, prompts_hash, render as render_prompt  # noqa: E402,F401
+import prompt_render  # noqa: E402
+from prompt_render import PromptError, prompts_dir, prompts_hash, render as render_prompt  # noqa: E402,F401
 
 # ルールの文（brain/prompts/parts/ の .poml）。core.SPEAK_RULE のように読んだときに展開する（展開は使い回される）
 RULE_FILES = {
