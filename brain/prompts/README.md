@@ -12,16 +12,18 @@ brain/prompts/
     crewmate.poml      発言・投票のターンの system（クルー）。今の文面どおり（--check で ✓ になるもの）
     crewmate_structured.poml  <role> などで見出しを付けた版（比べる実験の候補。今の文面とは一致しない）
     imposter.poml      同（インポスター）
-    bid.poml           話したい度の system          ← これから
-    bid_user.poml      話したい度の user            ← これから
-    trust_start.poml   会議の始めの信頼度の見直し（system / user）← これから
-    turn.poml          ターンの呼びかけ             ← これから
+    bid.poml           話したい度を聞く呼び出しの system
+    trust_start.poml   会議の始めに信頼度を見直させる呼び出しの system
   parts/               何か所かで使う部品（<include src="../parts/○○.poml"/> で差し込む）
     speak_rule.poml  vote_rule.poml  vote_anytime_rule.poml  free_rule.poml
     floor_rule.poml  debrief_rule.poml  map_note.poml  trust_note.poml
 ```
 
 system にするか user にするかは Python 側（`render` を呼ぶ側）が決める。`.poml` には文章だけを書く。
+
+user のメッセージ（話したい度の「ここまでの発言」と記録、ターンの呼びかけ「会議1・あなたの2回目の番です」など）は
+POML にしない。中身のほとんどが毎回変わるデータ（発言・記録）で、使い回しが効かず、
+呼ぶたびに展開の 0.7 秒が `--realtime` の会議に足されるため。これらは今までどおり core.py / meeting_server.py で組み立てる。
 
 ## 試しに展開する
 
@@ -31,6 +33,7 @@ POML が入った環境で（コンテナなら `conda activate deepagents` の�
 cd /root/MineLand/brain
 python prompt_render.py parts/speak_rule.poml                 # 展開して、今の文面（core.py の SPEAK_RULE）と比べる
 python prompt_render.py meeting/crewmate.poml --trust --map   # 本番は --trust あり・--tips なし
+python prompt_render.py meeting/bid.poml --imposter --last-call  # 話したい度（本番は自由発言。--raise-hand で挙手制）
 python prompt_render.py meeting/crewmate.poml --set name=Ethan --no-compare   # 値を変えて見るだけ
 python prompt_render.py --check                               # 書いたものを全部の組み合わせで比べる
 ```
@@ -45,23 +48,29 @@ python prompt_render.py --check                               # 書いたもの�
 | `parts/*.poml` | なし |
 | `meeting/crewmate.poml` | `name`（例 Noah）、`style`（`"minimal"` か `"tips"`）、`tips`（tips の文。minimal なら空）、`use_map`、`rules`（試合の状況とルールの文。なければ空）、`trust`（真偽） |
 | `meeting/imposter.poml` | 上に加えて `mate`（相方のインポスター） |
+| `meeting/bid.poml` | `name`、`role`（`"crewmate"` か `"imposter"`）、`mate`（クルーなら空）、`free`（自由発言の会議か）、`last_call`（議論を終える前の最後の確認か） |
+| `meeting/trust_start.poml` | `name`、`role`、`mate`、`trust_rule`（`mineland/aria/trust_store.py` の `TRUST_RULE`。探索中の信頼度でも使う文なので、そちらを元にして渡す） |
 
 ## 書き方の決まり
 
-- **1 文 1 行で書いてよい。** POML は改行を半角空白に変えるが、`render` が
-  両側が日本語の文字の空白と、「。」「、」などの直後の空白を消す。英単語の前後（`speak ツール` など）の空白は残る。
-  なので **英字と日本語の境目では行を切らない**（例：`…クルー {{ name }}` ⏎ `。8人中…` は `Noah␣。` になる）。
+- **1 文 1 行で書いてよい。** `render` は POML に渡す前に、`.poml` の元の文から**改行と行頭・行末の空白を消す**。
+  空白は書いたところにだけ出る（`発言は speak ツール` の空白は残る）。値（`{{ rules }}` など）の中身には触らない。
+  なので **英字と日本語の境目では行を切らない**（`…発言は speak` ⏎ `ツールで…` は `speakツールで` とくっつく）。
   迷ったら `prompt_render.py` で展開して ␣ を見る。
+  改行を書いたとおりに残したいファイルは、`<poml whiteSpace="pre">` にする（そのファイルは改行を消さない）。
+- **`<span>` の端の空白は消える。** `<span>書く。</span><span> JSON</span>` は `書く。JSON` になる。
+  空白をはさみたいときは、同じ `<span>` の中に書く（`<span>{{ x }} JSON</span>`）。
 - **段落を分けずに文をつなぐときは `<span>`、段落を分けるときは `<p>`**（`<p>` と `<p>` の間には空行が入る）。
   今のプロンプトは 1 段落なので、今と同じにするなら `<span>` か地の文で書く。
 - **条件は `if`。** `<span if="trust">…</span>`。`else` はないので、反対の条件を並べる：
   `<span if="trust">A</span><span if="!trust">B</span>`。「かつ」は `&&`、「または」は `||`、「でない」は `!`（`&amp;&amp;` と書くとエラーになる）。
   条件が偽なら、その要素ごと消える（空白も空行も残らない）。
 - **値は `{{ name }}`。** 書き間違い・渡し忘れはエラーで止まる（`ReadError: nam is not defined`）。
-- **値の中の改行は消える。** 改行を残したい値は `<span whiteSpace="pre">{{ rules }}</span>` のように囲む。
+- **値の中の改行は、POML が空白に変える。** 改行を残したい値は `<span whiteSpace="pre">{{ rules }}</span>` のように囲む。
 - **部品の差し込みは `<include src="../parts/speak_rule.poml"/>`。** 道のりは、そのファイルから見た位置。
 - **`<role>` `<task>` などの意味のあるタグは、英語の見出し（`# Role`）を付ける。** 見出しを LLM に見せたくなければ使わない。
   日本語の見出しは `<section><h>手元の記録</h>…</section>`（`## 手元の記録` になる）。
+- **`<!-- … -->` はメモ。** LLM には届かない。各テンプレートの頭に、渡される値を書いておく。
 - 文の中の `{"want": 整数}` のような JSON はそのまま書ける。
 
 ## 意味のあるタグ（`*_structured.poml` で使う）

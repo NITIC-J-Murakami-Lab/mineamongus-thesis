@@ -13,12 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import prompt_render as pr  # noqa: E402
 
 
-def test_join_ja_keeps_spaces_next_to_ascii():
-    assert pr.join_ja("一文目。 二文目。") == "一文目。二文目。"
-    assert pr.join_ja("発言は speak ツールで") == "発言は speak ツールで"
-    assert pr.join_ja("行える。 speak に") == "行える。speak に"       # 「。」の直後は消す
-    assert pr.join_ja("確かめ、  他の") == "確かめ、他の"          # 空の要素をはさんで空白が 2 つ続いても消す
-    assert pr.join_ja("クルー Noah。 /history.log は") == "クルー Noah。/history.log は"
+def test_flatten_removes_line_breaks_only():
+    src = "<poml>\n  <span>一文目。</span>\n  <span>発言は speak ツールで。</span>\n</poml>\n"
+    assert pr.flatten(src) == "<poml><span>一文目。</span><span>発言は speak ツールで。</span></poml>"
+    pre = '<poml whiteSpace="pre">一\n二</poml>'
+    assert pr.flatten(pre) == pre                    # pre のファイルはそのまま
 
 
 def test_hash_changes_with_content(tmp_path):
@@ -55,6 +54,11 @@ def test_one_sentence_per_line_include_and_if(tmp_path):
     assert pr.render("meeting/a.poml", {"name": "Noah", "extra": False}, root=tmp_path) == "あなたは Noah。二文目。部品なし。"
 
 
+def test_values_are_not_flattened(tmp_path):
+    write(tmp_path, "a.poml", "<poml>\n  <span>前。</span>\n  <span>{{ x }}</span>\n</poml>")
+    assert pr.render("a.poml", {"x": "Noah。 はい"}, root=tmp_path) == "前。Noah。 はい"   # 値の空白は残る
+
+
 def test_pre_keeps_newlines_in_values(tmp_path):
     write(tmp_path, "a.poml", '<poml><span>前。</span><span whiteSpace="pre">{{ rules }}</span></poml>')
     assert pr.render("a.poml", {"rules": "一\n二"}, root=tmp_path) == "前。一\n二"
@@ -77,3 +81,9 @@ def test_cache_and_rebuild_after_edit(tmp_path, monkeypatch):
     write(tmp_path, "a.poml", "<poml>値は{{ x }}</poml>")
     assert pr.render("a.poml", {"x": "1"}, root=tmp_path) == "値は1"
     assert len(calls) == 2                      # 書き換えたら作り直す
+
+
+def test_templates_match_current_text():
+    """brain/prompts/ のテンプレートが、どの組み合わせでも今の文面（core.py）と 1 文字も違わない"""
+    pytest.importorskip("deepagents")
+    assert pr.check_all() == 0

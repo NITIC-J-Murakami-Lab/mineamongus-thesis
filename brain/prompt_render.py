@@ -6,8 +6,9 @@
 - 展開は POML（pip install poml。中で Node.js が動き、1 回 0.7 秒ほどかかる）に任せる。
   同じテンプレート・同じ値なら、前に展開した結果を使い回す（テンプレートを書き換えたら自動で作り直す）。
 - 返すのは文章だけ。system にするか user にするかは呼ぶ側が決める。
-- POML は改行を半角の空白に変える。両側が日本語の文字の空白は消す（join_ja）。
-  これで .poml を 1 文 1 行で書いても、「一文目。 二文目。」のように空白が入らない。
+- POML に渡す前に、.poml の元の文から改行と行頭・行末の空白を消す（flatten）。
+  これで 1 文 1 行で書いても「一文目。 二文目。」のような空白が入らない。空白は書いたところにだけ出る。
+  値（{{ rules }} など）の中身には触らない。改行を書いたとおりに残したいファイルは <poml whiteSpace="pre"> にする。
 - 変数の渡し忘れや書き間違いは PromptError で止まる。
 
 試しに展開して、今の文面（core.py）と見比べる（書き方は brain/prompts/README.md）：
@@ -40,15 +41,14 @@ class PromptError(RuntimeError):
 # ──────────────────────────────────────────────
 # 展開
 # ──────────────────────────────────────────────
-_JA = r"\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff\uff00-\uffef"   # 全角記号・かな・漢字・全角英数
-_JA_PUNCT = "。、！？）」』】：；"
-_JA_SPACE = re.compile(rf"(?<=[{_JA}]) +(?=[{_JA}])|(?<=[{_JA_PUNCT}]) +")
+_PRE_ROOT = re.compile(r'<poml\b[^>]*whiteSpace\s*=\s*"pre"')
 
 
-def join_ja(text: str) -> str:
-    """POML が改行から作った半角空白のうち、両側が日本語の文字のものと、「。」「、」などの直後のものを消す。
-    「発言は speak ツール」のような英単語の前後の空白は残る"""
-    return _JA_SPACE.sub("", text)
+def flatten(src: str) -> str:
+    """.poml の元の文から改行と行頭・行末の空白を消す。<poml whiteSpace="pre"> のファイルはそのまま"""
+    if _PRE_ROOT.search(src):
+        return src
+    return "".join(line.strip() for line in src.splitlines())
 
 
 def prompts_hash(root: Path = PROMPTS_DIR) -> str:
@@ -64,23 +64,42 @@ _cache: dict = {}
 _lock = threading.Lock()
 
 
-def render(name: str, context: Optional[dict] = None, *, root: Path = PROMPTS_DIR, cache: bool = True,
-           ja: bool = True) -> str:
+_mirrors: dict = {}
+
+
+def _mirror(root: Path, version: str) -> Path:
+    """flatten をかけたプロンプトのフォルダの写し（include の道のりがそのまま使えるように、フォルダごと写す）"""
+    key = (str(root.resolve()), version)
+    with _lock:
+        if key not in _mirrors:
+            d = tempfile.TemporaryDirectory(prefix="prompts_")
+            for p in root.rglob("*"):
+                if p.is_file():
+                    q = Path(d.name) / p.relative_to(root)
+                    q.parent.mkdir(parents=True, exist_ok=True)
+                    if p.suffix == ".poml":
+                        q.write_text(flatten(p.read_text(encoding="utf-8")), encoding="utf-8")
+                    else:
+                        q.write_bytes(p.read_bytes())
+            _mirrors[key] = d
+        return Path(_mirrors[key].name)
+
+
+def render(name: str, context: Optional[dict] = None, *, root: Path = PROMPTS_DIR, cache: bool = True) -> str:
     """root/name の .poml を context の値で展開した文章"""
     root = Path(root)
     path = root / name
     if not path.is_file():
         raise PromptError(f"テンプレートがない: {path}")
     ctx = dict(context or {})
-    key = (str(root.resolve()), name, prompts_hash(root), ja,
+    version = prompts_hash(root)
+    key = (str(root.resolve()), name, version,
            json.dumps(ctx, sort_keys=True, ensure_ascii=False, default=str))
     if cache:
         with _lock:
             if key in _cache:
                 return _cache[key]
-    text = _run_poml(path, ctx, name)
-    if ja:
-        text = join_ja(text)
+    text = _run_poml(_mirror(root, version) / name, ctx, name)
     if cache:
         with _lock:
             _cache[key] = text
@@ -161,6 +180,23 @@ def _imposter(core, opts):
                                      trust=ctx["trust"])
 
 
+def _bid(core, opts):
+    imp = opts["role"] == "imposter"
+    ctx = {"name": "Michael" if imp else "Noah", "role": opts["role"], "mate": "Olivia" if imp else "",
+           "free": opts["free"], "last_call": opts["last_call"]}
+    system, _ = core.bid_messages(ctx["name"], ctx["role"], [], 0, mate=ctx["mate"], last_call=ctx["last_call"],
+                                  free=ctx["free"])
+    return ctx, system
+
+
+def _trust_start(core, opts):
+    imp = opts["role"] == "imposter"
+    ctx = {"name": "Michael" if imp else "Noah", "role": opts["role"], "mate": "Olivia" if imp else "",
+           "trust_rule": core.trust_store.TRUST_RULE}
+    system, _ = core.trust_start_messages(ctx["name"], ctx["role"], ctx["mate"], "", {}, [], "")
+    return ctx, system
+
+
 def _const(attr: str) -> Callable:
     return lambda core, opts: ({}, getattr(core, attr))
 
@@ -178,8 +214,13 @@ PREVIEWS: dict[str, tuple[Callable, tuple]] = {
     "parts/trust_note.poml": (_const("TRUST_NOTE"), ()),
     "meeting/crewmate.poml": (_crew, SYSTEM_AXES),
     "meeting/imposter.poml": (_imposter, SYSTEM_AXES),
+    "meeting/bid.poml": (_bid, ("role", "free", "last_call")),
+    "meeting/trust_start.poml": (_trust_start, ("role",)),
 }
-AXIS_VALUES = {"style": ("minimal", "tips"), "use_map": (False, True), "trust": (False, True), "rules": (False, True)}
+AXIS_VALUES = {"style": ("minimal", "tips"), "use_map": (False, True), "trust": (False, True), "rules": (False, True),
+               "role": ("crewmate", "imposter"), "free": (False, True), "last_call": (False, True)}
+DEFAULT_OPTS = {"style": "minimal", "use_map": False, "trust": False, "rules": False, "role": "crewmate",
+                "free": True, "last_call": False}
 
 
 def show(s: str) -> str:
@@ -242,7 +283,7 @@ def check_all() -> int:
         combos = list(itertools.product(*(AXIS_VALUES[a] for a in axes)))
         ok, first = 0, None
         for combo in combos:
-            opts = {"style": "minimal", "use_map": False, "trust": False, "rules": False, **dict(zip(axes, combo))}
+            opts = {**DEFAULT_OPTS, **dict(zip(axes, combo))}
             ctx, want = fn(core, opts)
             try:
                 got = render(name, ctx)
@@ -271,6 +312,9 @@ def main(argv=None) -> int:
     ap.add_argument("--map", action="store_true", help="use_map を true にする")
     ap.add_argument("--trust", action="store_true", help="trust を true にする（本番は true）")
     ap.add_argument("--rules", action="store_true", help="rules に試合の状況の文を入れる")
+    ap.add_argument("--imposter", action="store_true", help="bid・trust_start をインポスターで展開する")
+    ap.add_argument("--raise-hand", action="store_true", help="bid を挙手制で展開する（本番は自由発言）")
+    ap.add_argument("--last-call", action="store_true", help="bid を最後の確認で展開する")
     ap.add_argument("--set", action="append", default=[], metavar="変数=値", help="値を足す・上書きする（何回でも）")
     ap.add_argument("--no-compare", action="store_true", help="今の文面と比べない（core.py を読まない）")
     a = ap.parse_args(argv)
@@ -280,7 +324,9 @@ def main(argv=None) -> int:
         if not a.name:
             ap.print_help()
             return 2
-        opts = {"style": "tips" if a.tips else "minimal", "use_map": a.map, "trust": a.trust, "rules": a.rules}
+        opts = {**DEFAULT_OPTS, "style": "tips" if a.tips else "minimal", "use_map": a.map, "trust": a.trust,
+                "rules": a.rules, "role": "imposter" if a.imposter else "crewmate", "free": not a.raise_hand,
+                "last_call": a.last_call}
         extra = {}
         for kv in a.set:
             k, _, v = kv.partition("=")
