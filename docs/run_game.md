@@ -19,7 +19,7 @@ VM で、リポジトリのフォルダから実行する。
 cd ~/mineamongus-thesis && git pull && bash scripts/deploy.sh
 ```
 
-最後に `[mineamongus2] 53 個入った（<コミット>）` と出れば OK（`brain/prompts/` のファイルが増えると数も増える）。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
+最後に `[mineamongus2] 78 個入った（<コミット>）` と出れば OK（`brain/prompts/`・`brain/prompts_try/` のファイルが増えると数も増える）。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
 
 - `brain/core.py` と `brain/meeting_server.py` も入れ替わるので、会議サーバー（③）を立てているときは、Ctrl+C して立て直す。
 - 試合やバッチを回している最中には入れない（回している試合のファイルが途中で変わる）。終わってから入れる。
@@ -421,12 +421,29 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 - `--repeat 5`：同じ会議を 5 回回す（LLM のばらつきを見る）。
 - `--all-meetings`：その試合のすべての会議を、1 つずつ別々に回す。
 - `--prompts <フォルダ>`：プロンプトのフォルダ（`brain/prompts/` の写しを直したもの）を差し替える。
+  いくつか並べると（今の文面は `now`）、同じ会議を版ごとに交互に回して比べる（下の「プロンプトの版を比べる」）。
 - `--fake --free-time 5`：偽物のモデルで、API なしに流れだけ確かめる。
 - モデルは試合の `main.log` に残っているもの（`--model` で変えられる）。議論は本番と同じ 120 秒（`--free-time`）。
 
 結果は `brain/runs/replay/<試合>_m<会議>_<時刻>/` にできる。`summary.md` に、実際の会議とデモの会議の数字
 （発言の数・投票先の数・1 位の得票の割合・クルーの票がインポスターに入った数・追放された人）と、両方の発言・投票が並ぶ。
 回ごとの記録は `rep<番号>/`（`transcript.md`・`replay.json`、会議サーバーが書いた `agents/`・`system/`）。
+
+### プロンプトの版を比べる
+
+試し版は `brain/prompts_try/`（中身と変えたところは `brain/prompts_try/README.md`）。
+今の文面（`now`）と試し版を同じ会議で 5 回ずつ回す。
+
+```bash
+cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 --meeting 2 --repeat 5 --prompts now prompts_try/v1 prompts_try/v2
+```
+
+議論が 120 秒なので、1 回あたり 3〜4 分。3 つの版を 5 回ずつで 1 時間くらい。
+結果のフォルダの一番上の `compare.md` に、版ごとの数字が並ぶ
+（インポスター・クルーが追放された回数、追放なしの回数、1 位の得票の割合、クルーの票がインポスターに入った割合、
+疑いを言ったクルーの発言の数、一度も話さなかったクルーの人数など）。
+版ごとのフォルダ（`now/`・`v1/`・`v2/`）の `summary.md` に、それぞれの発言と投票が並ぶ。
+「疑いを言った発言」は「怪しい」「疑」「投票する」などの言葉と他の人の名前で拾う粗い数え方なので、発言の中身も読んで確かめる。
 
 VM に取り出すとき（コンテナの外で）。
 
@@ -495,6 +512,7 @@ foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "
 
 ```powershell
 docker cp brain/prompts/. "mineamongus2:/root/MineLand/brain/prompts"
+docker cp brain/prompts_try/. "mineamongus2:/root/MineLand/brain/prompts_try"
 ```
 
 入ったかを確かめる（`3` と出れば OK）。

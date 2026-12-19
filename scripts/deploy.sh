@@ -21,13 +21,17 @@ FILES=(
   brain/prompt_render.py brain/tests/prompts_golden.json brain/replay_meeting.py
 )
 # 会議のプロンプト（brain/prompts/ の .poml など）は、git にあるものを全部入れる
-while IFS= read -r f; do FILES+=("$f"); done < <(git ls-files brain/prompts)
+# 試し版（brain/prompts_try/）も同じ
+while IFS= read -r f; do FILES+=("$f"); done < <(git ls-files brain/prompts brain/prompts_try)
+# 入れる先のフォルダ（コンテナの中に先に作っておく）
+DIRS=()
+while IFS= read -r d; do DIRS+=("/root/MineLand/$d"); done < <(printf '%s\n' "${FILES[@]}" | xargs -n1 dirname | sort -u)
 
 CONTAINERS=("$@")
 [ ${#CONTAINERS[@]} -eq 0 ] && CONTAINERS=(mineamongus2)
 
 for c in "${CONTAINERS[@]}"; do
-  docker exec "$c" mkdir -p /root/MineLand/brain/prompts/meeting /root/MineLand/brain/prompts/parts /root/MineLand/brain/tests
+  docker exec "$c" mkdir -p "${DIRS[@]}"
   for f in "${FILES[@]}"; do
     docker cp "$f" "$c:/root/MineLand/$f"
   done

@@ -10,6 +10,8 @@
     python replay_meeting.py ../batch/parity_v2/game_003 --meeting 2 --repeat 5   # 同じ会議を 5 回（ばらつきを見る）
     python replay_meeting.py ../batch/parity_v2/game_003 --all-meetings           # すべての会議を 1 つずつ
     python replay_meeting.py <試合> --meeting 1 --prompts /root/prompts_new       # プロンプトのフォルダを差し替える
+    python replay_meeting.py <試合> --meeting 2 --repeat 5 --prompts now prompts_try/v1 prompts_try/v2
+                                     # 今の文面と試し版を交互に 5 回ずつ回して、compare.md で比べる
     python replay_meeting.py <試合> --meeting 1 --fake --free-time 5              # 偽物のモデルで流れだけ確かめる（API なし）
 
 - <試合> は history/ のある試合のフォルダ（batch/<名前>/game_<番号>/ や logs/… の試合のフォルダ）か、history/ そのもの。
@@ -22,6 +24,8 @@
 - モデルは試合の main.log に残っている会議サーバーのモデル（なければ --model で指定）
 - 出力：runs/replay/<試合>_m<会議>_<時刻>/ に summary.md（実際の会議とデモの会議を並べた表）と、
   回ごとのフォルダ rep<番号>/（transcript.md・replay.json と、会議サーバーが書いた agents/・system/）
+  --prompts にいくつか並べたときは、版の名前ごとのフォルダ（now・v1 など）の下に summary.md と rep<番号>/ ができ、
+  版どうしを並べた compare.md が一番上にできる
 
 割り切り：デモの会議の結果は、そのあとの試合には反映しない。前の会議は実際に起きたものを使う
 （デモで回した結果をつなげて次の会議を回すことはしない）。探索中の動きは実戦のログのまま。
@@ -317,10 +321,25 @@ def tally(votes: dict) -> tuple[Optional[str], str]:
 # ──────────────────────────────────────────────
 # 数える
 # ──────────────────────────────────────────────
+# 疑いを言った発言の目印（ほかのプレイヤーの名前と一緒に出たら数える）。言葉で拾うだけの粗い数え方
+SUSPECT_WORDS = ("怪し", "疑", "投票する", "投票します", "投票しよう", "投票したい", "票を入れ", "に入れる", "に入れます",
+                 "インポスターだと思", "インポスターかも", "インポスターの可能性")
+
+
+def suspect_speech(who: str, text: str, names: list) -> bool:
+    return any(w in text for w in SUSPECT_WORDS) and any(n != who and n in text for n in names)
+
+
 def metrics(speeches: list, votes: dict, ejected: Optional[str], roles: dict, sit: dict) -> dict:
-    """1 回の会議の数字。名前を出した発言：ほかのプレイヤーの名前が 1 つでも入っている発言の数"""
+    """1 回の会議の数字。
+    名前を出した発言：ほかのプレイヤーの名前が 1 つでも入っている発言の数
+    疑いを言った発言：SUSPECT_WORDS のどれかと、ほかのプレイヤーの名前が入っている発言の数（クルーの分も別に数える）"""
     names = list(roles)
     mention = sum(1 for w, t in speeches if any(n != w and n in t for n in names))
+    suspect = [w for w, t in speeches if suspect_speech(w, t, names)]
+    alive = sit.get("alive") or list({*votes, *(w for w, _ in speeches)})
+    crew_alive = [p for p in alive if roles.get(p) == "crewmate"]
+    crew_spoke = {w for w, _ in speeches if roles.get(w) == "crewmate"}
     targets = Counter(votes.values())
     n = len(votes)
     crew = [p for p in votes if roles.get(p) == "crewmate"]
@@ -329,6 +348,10 @@ def metrics(speeches: list, votes: dict, ejected: Optional[str], roles: dict, si
         "speeches": len(speeches),
         "speakers": len({w for w, _ in speeches}),
         "mention_speeches": mention,
+        "suspect_speeches": len(suspect),
+        "crew_suspect_speeches": sum(1 for w in suspect if roles.get(w) == "crewmate"),
+        "crew_suspecters": len({w for w in suspect if roles.get(w) == "crewmate"}),
+        "crew_silent": len([p for p in crew_alive if p not in crew_spoke]),
         "voters": n,
         "distinct_targets": len(targets),
         "top_share": round(max(targets.values()) / n, 2) if n else None,
@@ -362,14 +385,16 @@ def summary_md(log: GameLog, no: int, recs: list[dict], prompts_note: str) -> st
             f"- 死亡：{', '.join(sit['dead']) or 'なし'}。追放済み：{', '.join(sit['ejected']) or 'なし'}",
             f"- 通報：{sit['reporter'] or '?'}" + (f"（{sit['body']} の死体）" if sit["body"] else "（緊急会議）"),
             f"- プロンプト：{prompts_note}", ""]
-    cols = ["", "発言", "名前を出した発言", "投票先の数", "1位の割合", "スキップ", "クルー→インポスター", "追放"]
+    cols = ["", "発言", "疑いを言った発言（うちクルー）", "黙っていたクルー", "投票先の数", "1位の割合", "スキップ",
+            "クルー→インポスター", "追放"]
     rows = []
 
     def row(name, x):
         if x is None:
             return [name] + ["—"] * (len(cols) - 1)
         ej = f"{x['ejected']}（{ROLE_JA.get(x['ejected_role'], '?')}）" if x["ejected"] else "なし"
-        return [name, str(x["speeches"]), str(x["mention_speeches"]), str(x["distinct_targets"]),
+        return [name, str(x["speeches"]), f"{x.get('suspect_speeches', '—')}（{x.get('crew_suspect_speeches', '—')}）",
+                str(x.get("crew_silent", "—")), str(x["distinct_targets"]),
                 f"{x['top_share']:.0%}" if x["top_share"] is not None else "—", str(x["skips"]),
                 x["crew_votes_on_imposters"], ej]
     rows.append(row("実際", real))
@@ -392,6 +417,51 @@ def summary_md(log: GameLog, no: int, recs: list[dict], prompts_note: str) -> st
     return "\n".join(head + table + agg + body)
 
 
+def aggregate(recs: list[dict]) -> dict:
+    """版ごとの平均など（デモ何回分か）"""
+    ms = [r["metrics"] for r in recs]
+
+    def mean(k):
+        xs = [x[k] for x in ms if x.get(k) is not None]
+        return sum(xs) / len(xs) if xs else None
+    return {"n": len(ms),
+            "imposter_ejected": sum(x["imposter_ejected"] for x in ms),
+            "crew_ejected": sum(1 for x in ms if x["ejected"] and not x["imposter_ejected"]),
+            "no_ejection": sum(1 for x in ms if not x["ejected"]),
+            "top_share": mean("top_share"), "crew_hit_rate": mean("crew_hit_rate"),
+            "distinct_targets": mean("distinct_targets"), "skips": mean("skips"),
+            "speeches": mean("speeches"), "crew_suspect_speeches": mean("crew_suspect_speeches"),
+            "crew_suspecters": mean("crew_suspecters"), "crew_silent": mean("crew_silent")}
+
+
+def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
+    """プロンプトの版どうしを並べたまとめ（compare.md）"""
+    m = log.meetings[no]
+    sit = log.situation(no)
+    imps = [p for p, r in log.roles.items() if r == "imposter"]
+    head = [f"# 会議{no} のプロンプト比べ（{log.game_dir}）", "",
+            f"- 生存 {len(sit['alive'])} 人（{', '.join(sit['alive'])}）。インポスター：{'・'.join(imps)}",
+            f"- 実際の結果：{m.result_text() if m.has_result else '（記録なし）'}", ""]
+    head += [f"- {label}：{note}" for label, note in notes.items()] + [""]
+
+    def f(x, pct=False):
+        return "—" if x is None else (f"{x:.0%}" if pct else f"{x:.1f}")
+    cols = ["版", "回数", "インポスター追放", "クルー追放", "追放なし", "1位の割合", "クルー→インポスター",
+            "投票先の数", "スキップ", "発言", "疑いを言ったクルーの発言", "疑いを言ったクルー（人）", "黙っていたクルー（人）"]
+    rows = []
+    for label, rs in recs.items():
+        if not rs:
+            continue
+        a = aggregate(rs)
+        rows.append([label, str(a["n"]), str(a["imposter_ejected"]), str(a["crew_ejected"]), str(a["no_ejection"]),
+                     f(a["top_share"], True), f(a["crew_hit_rate"], True), f(a["distinct_targets"]), f(a["skips"]),
+                     f(a["speeches"]), f(a["crew_suspect_speeches"]), f(a["crew_suspecters"]), f(a["crew_silent"])])
+    table = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)] + ["| " + " | ".join(r) + " |" for r in rows]
+    note = ["", "数字は平均（回数の列と追放の列は回数）。「疑いを言った」は言葉で拾う粗い数え方（replay_meeting.SUSPECT_WORDS）。",
+            "発言の中身は版ごとのフォルダの summary.md を見る。"]
+    return "\n".join(head + table + note) + "\n"
+
+
 # ──────────────────────────────────────────────
 def load_env(env_file: Optional[str]) -> None:
     path = Path(env_file) if env_file else REPO / "scripts" / ".env"
@@ -411,7 +481,9 @@ def main(argv=None) -> int:
     g.add_argument("--meeting", type=int, default=None, help="何番目の会議を回すか（省略すると 1）")
     g.add_argument("--all-meetings", action="store_true", help="その試合のすべての会議を 1 つずつ回す")
     ap.add_argument("--repeat", type=int, default=1, help="同じ会議を何回回すか（ばらつきを見る）")
-    ap.add_argument("--prompts", default=None, help="プロンプトのフォルダ（省略すると brain/prompts）")
+    ap.add_argument("--prompts", nargs="+", default=None,
+                    help="プロンプトのフォルダ（省略すると brain/prompts）。いくつか並べると、同じ会議を版ごとに交互に回して比べる"
+                         "（今の文面は now と書ける）")
     ap.add_argument("--model", default=None, help="モデル名（省略すると試合の main.log に残っているもの）")
     ap.add_argument("--provider", default=None, choices=["openai", "groq", "gemini"])
     ap.add_argument("--temperature", type=float, default=None)
@@ -427,8 +499,8 @@ def main(argv=None) -> int:
     else:
         load_env(a.env_file)
     import prompt_render  # noqa: PLC0415
-    if a.prompts:
-        prompt_render.set_prompts_dir(a.prompts)
+    variants = resolve_prompts(a.prompts, prompt_render)
+    prompt_render.set_prompts_dir(variants[0][1])
     log = GameLog(Path(a.game))
     if not log.meetings:
         raise SystemExit("この試合には会議がない")
@@ -443,19 +515,45 @@ def main(argv=None) -> int:
         if no not in log.meetings:
             raise SystemExit(f"会議{no} はない（この試合の会議：{', '.join(map(str, log.meetings))}）")
     options = {"floor": "free", "free_time": a.free_time}
-    note = f"{prompt_render.prompts_dir()}（版 {prompt_render.prompts_hash()}）"
+    notes = {}
+    for label, d in variants:
+        prompt_render.set_prompts_dir(d)
+        notes[label] = f"{d}（版 {prompt_render.prompts_hash()}）"
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_root = Path(a.out) if a.out else BRAIN / "runs" / "replay"
-    print(f"試合：{log.game_dir}／モデル：{'偽物' if a.fake else model.get('name')}／プロンプト：{note}")
+    multi = len(variants) > 1
+    print(f"試合：{log.game_dir}／モデル：{'偽物' if a.fake else model.get('name')}")
+    for label, _ in variants:
+        print(f"  プロンプト {label}：{notes[label]}")
     for no in nos:
         mdir = out_root / f"{log.label()}_m{no}_{stamp}"
-        recs = []
+        recs = {label: [] for label, _ in variants}
+        # 版ごとに交互に回す（時間帯による API の混み具合の差が、一つの版にかたよらないように）
         for i in range(1, a.repeat + 1):
-            print(f"── 会議{no} デモ {i}/{a.repeat}（{mdir / f'rep{i}'}）")
-            recs.append(run_once(log, no, mdir / f"rep{i}", model, options))
-            (mdir / "summary.md").write_text(summary_md(log, no, recs, note), encoding="utf-8")
-        print(f"まとめ：{mdir / 'summary.md'}")
+            for label, d in variants:
+                prompt_render.set_prompts_dir(d)
+                sub = (mdir / label if multi else mdir) / f"rep{i}"
+                print(f"── 会議{no} デモ {i}/{a.repeat}" + (f"・{label}" if multi else "") + f"（{sub}）")
+                recs[label].append(run_once(log, no, sub, model, options))
+                (sub.parent / "summary.md").write_text(summary_md(log, no, recs[label], notes[label]), encoding="utf-8")
+            if multi:
+                (mdir / "compare.md").write_text(compare_md(log, no, recs, notes), encoding="utf-8")
+        print(f"まとめ：{mdir / ('compare.md' if multi else 'summary.md')}")
     return 0
+
+
+def resolve_prompts(given: Optional[list], prompt_render) -> list[tuple[str, Path]]:
+    """[(名前, フォルダ)]。now は今の文面（brain/prompts）。名前はフォルダの名前（同じ名前が出たら番号を付ける）"""
+    out = []
+    for x in given or ["now"]:
+        d = Path(prompt_render.DEFAULT_PROMPTS_DIR) if x == "now" else Path(x).resolve()
+        if not (d / "meeting").is_dir():
+            raise SystemExit(f"{x} はプロンプトのフォルダではない（meeting/ がない）")
+        label = "now" if x == "now" or d == Path(prompt_render.DEFAULT_PROMPTS_DIR).resolve() else d.name
+        while label in {l for l, _ in out}:
+            label += "_"
+        out.append((label, d))
+    return out
 
 
 if __name__ == "__main__":

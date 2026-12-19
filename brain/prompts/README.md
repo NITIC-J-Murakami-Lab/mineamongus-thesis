@@ -9,6 +9,7 @@
 
 直したプロンプトを試すときは、このフォルダを写して直し、会議のデモ（`brain/replay_meeting.py --prompts <写したフォルダ>`）で
 同じ会議の場面を回して比べる（`docs/run_game.md` ⑩）。環境変数 `BRAIN_PROMPTS_DIR` でも差し替えられる。
+写した試し版は `brain/prompts_try/<版>/` に置く（今ある版と変えたところは `brain/prompts_try/README.md`）。
 
 ## フォルダ
 

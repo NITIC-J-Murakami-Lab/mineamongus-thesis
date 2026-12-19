@@ -5,6 +5,7 @@
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -111,3 +112,33 @@ def test_replay_meeting_2_with_fake_model(game, tmp_path):
     assert "| 実際 |" in summary and "| デモ 1 |" in summary
     # 元の試合のフォルダは書き換えない
     assert not (game / "history" / "agents" / "James" / "meetings.log").exists()
+
+
+def test_suspect_speech_needs_a_word_and_another_name():
+    names = ["Ethan", "Noah", "Olivia"]
+    assert rm.suspect_speech("Olivia", "Ethan が怪しいと思う", names)
+    assert rm.suspect_speech("Olivia", "今回は Noah に投票します", names)
+    assert not rm.suspect_speech("Olivia", "6555 頃に Communications で Ethan を見た", names)   # 目撃の報告だけ
+    assert not rm.suspect_speech("Olivia", "私が怪しく見えるかもしれない", names)               # ほかの人の名前がない
+
+
+def test_compare_prompt_versions(game, tmp_path):
+    """--prompts に並べると、版ごとのフォルダと compare.md ができる。版の文面が実際に切り替わる"""
+    import prompt_render
+    alt = tmp_path / "alt"
+    shutil.copytree(prompt_render.DEFAULT_PROMPTS_DIR, alt, ignore=shutil.ignore_patterns("*.md"))
+    out = tmp_path / "replay"
+    try:
+        assert rm.main([str(game), "--meeting", "1", "--fake", "--free-time", "2", "--repeat", "2",
+                        "--prompts", "now", str(alt), "--out", str(out)]) == 0
+    finally:
+        prompt_render.set_prompts_dir(prompt_render.DEFAULT_PROMPTS_DIR)
+    (mdir,) = list(out.iterdir())
+    assert {p.name for p in mdir.iterdir()} == {"now", "alt", "compare.md"}
+    for v in ("now", "alt"):
+        assert (mdir / v / "summary.md").is_file()
+        assert sorted(p.name for p in (mdir / v).glob("rep*")) == ["rep1", "rep2"]
+    rec = json.loads((mdir / "alt" / "rep1" / "replay.json").read_text(encoding="utf-8"))
+    assert rec["prompts"]["dir"] == str(alt)
+    compare = (mdir / "compare.md").read_text(encoding="utf-8")
+    assert "| now | 2 |" in compare and "| alt | 2 |" in compare
