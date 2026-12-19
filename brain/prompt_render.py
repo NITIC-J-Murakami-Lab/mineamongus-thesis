@@ -277,6 +277,10 @@ def _all_renders():
 
 
 def check_all() -> int:
+    if not GOLDEN.exists():
+        print(f"決めてある文面のファイルがない：{GOLDEN}（コンテナなら scripts/deploy.sh で入る。"
+              f"--update-golden で作ると、今のテンプレートの出力をそのまま正解にしてしまうので使わない）")
+        return 1
     gold = load_golden()
     bad = 0
     rows: dict = {}

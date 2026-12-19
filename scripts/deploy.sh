@@ -18,7 +18,7 @@ FILES=(
   mineland/aria/trust.py mineland/aria/trust_store.py brain/try_meeting2.py
   mineland/sim/mineflayer/observation_utils.js
   scripts/amongus_2_imposter_6_crewmates_Aria.py scripts/run_batch.py
-  brain/prompt_render.py
+  brain/prompt_render.py brain/tests/prompts_golden.json
 )
 # 会議のプロンプト（brain/prompts/ の .poml など）は、git にあるものを全部入れる
 while IFS= read -r f; do FILES+=("$f"); done < <(git ls-files brain/prompts)
@@ -27,7 +27,7 @@ CONTAINERS=("$@")
 [ ${#CONTAINERS[@]} -eq 0 ] && CONTAINERS=(mineamongus2)
 
 for c in "${CONTAINERS[@]}"; do
-  docker exec "$c" mkdir -p /root/MineLand/brain/prompts/meeting /root/MineLand/brain/prompts/parts
+  docker exec "$c" mkdir -p /root/MineLand/brain/prompts/meeting /root/MineLand/brain/prompts/parts /root/MineLand/brain/tests
   for f in "${FILES[@]}"; do
     docker cp "$f" "$c:/root/MineLand/$f"
   done
