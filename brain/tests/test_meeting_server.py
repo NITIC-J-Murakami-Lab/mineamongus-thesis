@@ -58,6 +58,13 @@ def turns(root, name):
     return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines()]
 
 
+def test_prompt_version_is_recorded(game):
+    _, root = game
+    rec = json.loads((root / "system" / "brain" / "prompts.json").read_text(encoding="utf-8"))
+    assert rec["version"] == meeting_server.core.prompts_hash()
+    assert "meeting/crewmate.poml" in rec["files"]
+
+
 def test_speak_reads_own_folder_and_cannot_rewrite_history(game):
     client, root = game
     r = client.post("/meeting/speak", json=state("Steve"))

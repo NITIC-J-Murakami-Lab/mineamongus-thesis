@@ -11,10 +11,11 @@
   値（{{ rules }} など）の中身には触らない。改行を書いたとおりに残したいファイルは <poml whiteSpace="pre"> にする。
 - 変数の渡し忘れや書き間違いは PromptError で止まる。
 
-試しに展開して、今の文面（core.py）と見比べる（書き方は brain/prompts/README.md）：
+試しに展開して、決めてある文面（tests/prompts_golden.json）と見比べる（書き方は brain/prompts/README.md）：
   python brain/prompt_render.py parts/speak_rule.poml
   python brain/prompt_render.py meeting/crewmate.poml --trust --map
   python brain/prompt_render.py --check          # 書いてあるテンプレートを全部の組み合わせで比べる
+  python brain/prompt_render.py --update-golden  # 文面をわざと変えたあと、決めてある文面を書き直す
 """
 from __future__ import annotations
 
@@ -141,8 +142,11 @@ def _short_error(stderr: str) -> str:
 
 
 # ──────────────────────────────────────────────
-# 試し展開：今の文面（core.py）と見比べる
+# 試し展開：決めてある文面（tests/prompts_golden.json）と見比べる
+#   golden は、POML に移す前の core.py の文面を、組み合わせごとに書き出したもの。
+#   文面をわざと変えたときは --update-golden で書き直す（git の差分に、どの組み合わせの文面が変わったかが出る）
 # ──────────────────────────────────────────────
+GOLDEN = Path(__file__).resolve().parent / "tests" / "prompts_golden.json"
 PLAYERS = ["Steve", "Jason", "Ethan", "Noah", "Michael", "James", "Olivia", "Martin"]
 ROLES = {p: ("imposter" if p in ("Michael", "Olivia") else "crewmate") for p in PLAYERS}
 
@@ -152,75 +156,60 @@ def _core():
     try:
         import core  # noqa: PLC0415  deepagents が要る
     except ImportError as e:
-        raise PromptError(f"今の文面と比べるには core.py を読み込む必要がある（deepagents の環境で動かす）：{e}") from e
+        raise PromptError(f"見本の値（tips・試合の状況の文）を作るには core.py を読み込む必要がある"
+                          f"（deepagents の環境で動かす）：{e}") from e
     return core
-
-
-def _rules_text(core) -> str:
-    return core.game_state_text(PLAYERS, ROLES, ["James"], {"Steve": "クルー"})
 
 
 def _system_ctx(core, opts: dict, role: str) -> dict:
     ctx = {"name": "Michael" if role == "imposter" else "Noah", "style": opts["style"],
            "tips": core.render_tips(role, core.DEFAULT_TIPS[role]) if opts["style"] == "tips" else "",
-           "use_map": opts["use_map"], "rules": _rules_text(core) if opts["rules"] else "", "trust": opts["trust"]}
+           "use_map": opts["use_map"], "trust": opts["trust"],
+           "rules": core.game_state_text(PLAYERS, ROLES, ["James"], {"Steve": "クルー"}) if opts["rules"] else ""}
     if role == "imposter":
         ctx["mate"] = "Olivia"
     return ctx
 
 
-def _crew(core, opts):
-    ctx = _system_ctx(core, opts, "crewmate")
-    return ctx, core.crew_prompt(ctx["name"], ctx["style"], ctx["tips"], ctx["use_map"], ctx["rules"], trust=ctx["trust"])
-
-
-def _imposter(core, opts):
-    ctx = _system_ctx(core, opts, "imposter")
-    return ctx, core.imposter_prompt(ctx["name"], ctx["mate"], ctx["style"], ctx["tips"], ctx["use_map"], ctx["rules"],
-                                     trust=ctx["trust"])
-
-
-def _bid(core, opts):
+def _call_ctx(core, opts: dict) -> dict:
     imp = opts["role"] == "imposter"
-    ctx = {"name": "Michael" if imp else "Noah", "role": opts["role"], "mate": "Olivia" if imp else "",
-           "free": opts["free"], "last_call": opts["last_call"]}
-    system, _ = core.bid_messages(ctx["name"], ctx["role"], [], 0, mate=ctx["mate"], last_call=ctx["last_call"],
-                                  free=ctx["free"])
-    return ctx, system
+    return {"name": "Michael" if imp else "Noah", "role": opts["role"], "mate": "Olivia" if imp else "",
+            "free": opts["free"], "last_call": opts["last_call"], "trust_rule": core.trust_store.TRUST_RULE}
 
 
-def _trust_start(core, opts):
-    imp = opts["role"] == "imposter"
-    ctx = {"name": "Michael" if imp else "Noah", "role": opts["role"], "mate": "Olivia" if imp else "",
-           "trust_rule": core.trust_store.TRUST_RULE}
-    system, _ = core.trust_start_messages(ctx["name"], ctx["role"], ctx["mate"], "", {}, [], "")
-    return ctx, system
-
-
-def _const(attr: str) -> Callable:
-    return lambda core, opts: ({}, getattr(core, attr))
-
-
-# テンプレート → (core を受け取り (渡す値, 今の文面) を返す関数, 組み合わせを変える項目)
 SYSTEM_AXES = ("style", "use_map", "trust", "rules")
+# テンプレート → (core と組み合わせから見本の値を作る関数, 組み合わせを変える項目)
 PREVIEWS: dict[str, tuple[Callable, tuple]] = {
-    "parts/speak_rule.poml": (_const("SPEAK_RULE"), ()),
-    "parts/vote_rule.poml": (_const("VOTE_RULE"), ()),
-    "parts/vote_anytime_rule.poml": (_const("VOTE_ANYTIME_RULE"), ()),
-    "parts/free_rule.poml": (_const("FREE_RULE"), ()),
-    "parts/floor_rule.poml": (_const("FLOOR_RULE"), ()),
-    "parts/debrief_rule.poml": (_const("DEBRIEF_RULE"), ()),
-    "parts/map_note.poml": (_const("MAP_NOTE"), ()),
-    "parts/trust_note.poml": (_const("TRUST_NOTE"), ()),
-    "meeting/crewmate.poml": (_crew, SYSTEM_AXES),
-    "meeting/imposter.poml": (_imposter, SYSTEM_AXES),
-    "meeting/bid.poml": (_bid, ("role", "free", "last_call")),
-    "meeting/trust_start.poml": (_trust_start, ("role",)),
+    **{f"parts/{n}.poml": (lambda core, opts: {}, ()) for n in (
+        "speak_rule", "vote_rule", "vote_anytime_rule", "free_rule", "floor_rule", "debrief_rule", "map_note",
+        "trust_note")},
+    "meeting/crewmate.poml": (lambda core, opts: _system_ctx(core, opts, "crewmate"), SYSTEM_AXES),
+    "meeting/imposter.poml": (lambda core, opts: _system_ctx(core, opts, "imposter"), SYSTEM_AXES),
+    "meeting/bid.poml": (lambda core, opts: {k: v for k, v in _call_ctx(core, opts).items() if k != "trust_rule"},
+                         ("role", "free", "last_call")),
+    "meeting/trust_start.poml": (lambda core, opts: {k: v for k, v in _call_ctx(core, opts).items()
+                                                     if k not in ("free", "last_call")}, ("role",)),
 }
 AXIS_VALUES = {"style": ("minimal", "tips"), "use_map": (False, True), "trust": (False, True), "rules": (False, True),
                "role": ("crewmate", "imposter"), "free": (False, True), "last_call": (False, True)}
 DEFAULT_OPTS = {"style": "minimal", "use_map": False, "trust": False, "rules": False, "role": "crewmate",
                 "free": True, "last_call": False}
+
+
+def _entry(name: str):
+    """PREVIEWS の登録。meeting/crewmate_structured.poml のような別の版は、元（meeting/crewmate.poml）の見本の値を使う"""
+    if name in PREVIEWS:
+        return PREVIEWS[name]
+    base = re.sub(r"_[^/_]+\.poml$", ".poml", name)
+    return PREVIEWS.get(base)
+
+
+def golden_key(name: str, axes: tuple, opts: dict) -> str:
+    return name + "|" + ",".join(f"{a}={opts[a]}" for a in axes)
+
+
+def load_golden() -> dict:
+    return json.loads(GOLDEN.read_text(encoding="utf-8")) if GOLDEN.exists() else {}
 
 
 def show(s: str) -> str:
@@ -250,64 +239,95 @@ def _parse_value(v: str) -> Any:
 
 
 def preview(name: str, opts: dict, extra: dict, compare: bool) -> bool:
-    """1 つ展開して表示する。今の文面と同じなら True"""
-    want = None
-    ctx: dict = {}
-    if name in PREVIEWS and compare:
-        core = _core()
-        ctx, want = PREVIEWS[name][0](core, opts)
+    """1 つ展開して表示する。決めてある文面と同じなら True"""
+    entry = _entry(name)
+    ctx = entry[0](_core(), opts) if entry else {}
     ctx.update(extra)
     got = render(name, ctx, cache=False)
     print(f"── 渡した値：{json.dumps({k: (v if len(str(v)) < 40 else str(v)[:40] + '…') for k, v in ctx.items()}, ensure_ascii=False)}")
     print("── POML の出力（␣ は半角空白、⏎ は改行）")
     print(show(got))
+    want = load_golden().get(golden_key(name, entry[1], opts)) if (entry and compare and name in PREVIEWS) else None
     if want is None:
-        if name not in PREVIEWS:
-            print("（比べる相手が PREVIEWS に登録されていない）")
+        if compare and name not in PREVIEWS:
+            print("（決めてある文面がないので、比べない）")
         return True
     if got == want:
-        print("── 今の文面と 1 文字も違わない ✓")
+        print("── 決めてある文面と 1 文字も違わない ✓")
         return True
-    print("── 今の文面との違い")
+    print("── 決めてある文面との違い")
     print("\n".join(diff_lines(want, got)))
     return False
 
 
-def check_all() -> int:
+def _all_renders():
+    """(名前, 組み合わせ, golden のキー, 出力 or PromptError) を全部"""
     core = _core()
-    bad = 0
     for name, (fn, axes) in PREVIEWS.items():
         if not (PROMPTS_DIR / name).is_file():
+            yield name, None, None, None
+            continue
+        for combo in itertools.product(*(AXIS_VALUES[a] for a in axes)):
+            opts = {**DEFAULT_OPTS, **dict(zip(axes, combo))}
+            try:
+                got = render(name, fn(core, opts))
+            except PromptError as e:
+                got = e
+            yield name, opts, golden_key(name, axes, opts), got
+
+
+def check_all() -> int:
+    gold = load_golden()
+    bad = 0
+    rows: dict = {}
+    for name, opts, key, got in _all_renders():
+        r = rows.setdefault(name, {"n": 0, "ok": 0, "first": None, "missing": opts is None})
+        if opts is None:
+            continue
+        r["n"] += 1
+        if isinstance(got, PromptError):
+            r["first"] = r["first"] or (opts, [f"  {got}"])
+        elif key not in gold:
+            r["first"] = r["first"] or (opts, ["  決めてある文面がない（--update-golden で書く）"])
+        elif got == gold[key]:
+            r["ok"] += 1
+        elif r["first"] is None:
+            r["first"] = (opts, diff_lines(gold[key], got)[:3])
+    for name, r in rows.items():
+        if r["missing"]:
             print(f"  -    {name}（まだない）")
             continue
-        combos = list(itertools.product(*(AXIS_VALUES[a] for a in axes)))
-        ok, first = 0, None
-        for combo in combos:
-            opts = {**DEFAULT_OPTS, **dict(zip(axes, combo))}
-            ctx, want = fn(core, opts)
-            try:
-                got = render(name, ctx)
-            except PromptError as e:
-                got = None
-                first = first or (opts, [f"  {e}"])
-                continue
-            if got == want:
-                ok += 1
-            elif first is None:
-                first = (opts, diff_lines(want, got)[:3])
-        mark = "✓" if ok == len(combos) else "✗"
-        print(f"  {mark} {ok:2d}/{len(combos):<2d} {name}")
-        if first:
-            print(f"       最初のずれ {first[0]}")
-            print("\n".join("     " + x for x in first[1]))
+        print(f"  {'✓' if r['ok'] == r['n'] else '✗'} {r['ok']:2d}/{r['n']:<2d} {name}")
+        if r["first"]:
+            print(f"       最初のずれ {r['first'][0]}")
+            print("\n".join("     " + x for x in r["first"][1]))
             bad += 1
     return bad
+
+
+def update_golden() -> int:
+    """今のテンプレートの出力で golden を書き直す（文面をわざと変えたとき）"""
+    gold = load_golden()
+    changed = 0
+    for name, opts, key, got in _all_renders():
+        if opts is None:
+            continue
+        if isinstance(got, PromptError):
+            print(f"エラー：{got}")
+            return 1
+        if gold.get(key) != got:
+            gold[key] = got
+            changed += 1
+    GOLDEN.write_text(json.dumps(gold, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"{GOLDEN} を書き直した（変わった組み合わせ {changed} 件）")
+    return 0
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="brain/prompts/ の .poml を試しに展開して、今の文面と見比べる")
     ap.add_argument("name", nargs="?", help="brain/prompts/ からの道のり（例 parts/speak_rule.poml）")
-    ap.add_argument("--check", action="store_true", help="書いてあるテンプレートを全部の組み合わせで今の文面と比べる")
+    ap.add_argument("--check", action="store_true", help="書いてあるテンプレートを全部の組み合わせで決めてある文面と比べる")
+    ap.add_argument("--update-golden", action="store_true", help="今のテンプレートの出力で決めてある文面を書き直す")
     ap.add_argument("--tips", action="store_true", help="style を tips にする（本番は minimal）")
     ap.add_argument("--map", action="store_true", help="use_map を true にする")
     ap.add_argument("--trust", action="store_true", help="trust を true にする（本番は true）")
@@ -316,11 +336,13 @@ def main(argv=None) -> int:
     ap.add_argument("--raise-hand", action="store_true", help="bid を挙手制で展開する（本番は自由発言）")
     ap.add_argument("--last-call", action="store_true", help="bid を最後の確認で展開する")
     ap.add_argument("--set", action="append", default=[], metavar="変数=値", help="値を足す・上書きする（何回でも）")
-    ap.add_argument("--no-compare", action="store_true", help="今の文面と比べない（core.py を読まない）")
+    ap.add_argument("--no-compare", action="store_true", help="決めてある文面と比べない（見るだけ）")
     a = ap.parse_args(argv)
     try:
         if a.check:
             return 1 if check_all() else 0
+        if a.update_golden:
+            return update_golden()
         if not a.name:
             ap.print_help()
             return 2

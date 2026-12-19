@@ -1,5 +1,7 @@
 # 会議のプロンプト（本番の設定）
 
+> 文面は `brain/prompts/` の .poml で管理している（書き方は `brain/prompts/README.md`）。
+
 本番の設定（`--meeting brain --floor free`、tips なし＝`--brain-crew-style` / `--brain-imposter-style` の既定 minimal、信頼度あり、マップあり、ルールあり）で `brain/core.py` の関数から組み立てた原文。
 名前と状況は例（Noah＝クルー、Michael・Olivia＝インポスター、James が死亡）。探索のプロンプトは [prompts.md](prompts.md)。
 

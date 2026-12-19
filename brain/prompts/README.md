@@ -2,6 +2,10 @@
 
 会議サーバーが LLM に渡すプロンプトを、プログラムの外の `.poml` ファイルで管理する。
 展開は `brain/prompt_render.py` の `render(名前, 値)` が行う（中で POML が動く）。
+`core.py` の `crew_prompt()` / `imposter_prompt()` / `bid_messages()` / `trust_start_messages()` と
+`core.SPEAK_RULE` などのルールの文は、ここのテンプレートを展開して返す。**文面を直すときは、ここの .poml だけを直す。**
+
+試合ごとに、使ったプロンプトの版（このフォルダのハッシュ）が `system/brain/prompts.json` に残る。
 
 ## フォルダ
 
@@ -31,15 +35,21 @@ POML が入った環境で（コンテナなら `conda activate deepagents` の�
 
 ```bash
 cd /root/MineLand/brain
-python prompt_render.py parts/speak_rule.poml                 # 展開して、今の文面（core.py の SPEAK_RULE）と比べる
+python prompt_render.py parts/speak_rule.poml                 # 展開して、決めてある文面と比べる
 python prompt_render.py meeting/crewmate.poml --trust --map   # 本番は --trust あり・--tips なし
 python prompt_render.py meeting/bid.poml --imposter --last-call  # 話したい度（本番は自由発言。--raise-hand で挙手制）
 python prompt_render.py meeting/crewmate.poml --set name=Ethan --no-compare   # 値を変えて見るだけ
 python prompt_render.py --check                               # 書いたものを全部の組み合わせで比べる
+python prompt_render.py --update-golden                       # 文面をわざと変えたあと、決めてある文面を書き直す
 ```
 
-出力では、半角空白を `␣`、改行を `⏎` で表す。今の文面と違えば、ずれている所が
+出力では、半角空白を `␣`、改行を `⏎` で表す。決めてある文面と違えば、ずれている所が
 `位置 N（…前の文）：今「…」 → POML「…」` の形で出る。
+
+**決めてある文面**は `brain/tests/prompts_golden.json`（テンプレート × 組み合わせごとの完成形。50 件）。
+最初は POML に移す前の core.py の文面を書き出したもので、テスト（`brain/tests/test_prompt_render.py`）が
+テンプレートの出力と 1 文字ずつ比べる。文面をわざと変えたら `--update-golden` で書き直し、一緒にコミットする
+（git の差分に、どの組み合わせの文面がどう変わったかが出る）。
 
 ## 渡される値
 

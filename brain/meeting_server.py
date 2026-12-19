@@ -315,6 +315,11 @@ class Game:
         (self.root / "system" / "brain").mkdir(parents=True, exist_ok=True)
         # この試合で会議サーバーが使ったトークン（試合側が終わりに読み、cost.json に足す。mineland/aria/cost.py）
         self.usage = core.UsageCounter(self.root / "system" / "brain" / "usage.json")
+        # この試合で使ったプロンプトの版（brain/prompts/ の中身のハッシュ。文面を変えた試合と変える前の試合を見分ける）
+        (self.root / "system" / "brain" / "prompts.json").write_text(json.dumps(
+            {"version": core.prompts_hash(), "files": sorted(p.relative_to(core.PROMPTS_DIR).as_posix()
+                                                             for p in core.PROMPTS_DIR.rglob("*.poml"))},
+            ensure_ascii=False, indent=1), encoding="utf-8")
         for n in self.players:
             d = self.agent_dir(n)
             d.mkdir(parents=True, exist_ok=True)

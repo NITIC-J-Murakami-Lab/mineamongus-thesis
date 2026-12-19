@@ -4,6 +4,7 @@
 ターンの中での発言・投票・回答は TurnBook に記録する。
 
     ルールの文・tips・プロンプト   SPEAK_RULE など、crew_prompt / imposter_prompt、load_tips_file / save_tips
+                                  （プロンプトの文面は brain/prompts/ の .poml。prompt_render で展開する）
     ツール                       make_speak / make_update_belief / make_vote / make_debrief / make_revise_tips
     エージェントの作り方           build_agent（lean / deep）、make_end_turn、make_read_cache
     挙手制の会議                  FloorRules、FLOOR_RULE、bid_messages / belief_notes / parse_bid / ask_bid、choose_speaker
@@ -48,25 +49,34 @@ def _load_trust_store():
 
 trust_store = _load_trust_store()
 
+import sys as _sys  # noqa: E402
+if str(Path(__file__).resolve().parent) not in _sys.path:
+    _sys.path.insert(0, str(Path(__file__).resolve().parent))
+from prompt_render import PROMPTS_DIR, PromptError, prompts_hash, render as render_prompt  # noqa: E402,F401
+
+# ルールの文（brain/prompts/parts/ の .poml）。core.SPEAK_RULE のように読んだときに展開する（展開は使い回される）
+RULE_FILES = {
+    "SPEAK_RULE": "parts/speak_rule.poml",               # 発言のターン
+    "VOTE_RULE": "parts/vote_rule.poml",                 # 投票の段階では、システムプロンプトの SPEAK_RULE をこれに差し替える
+    "VOTE_ANYTIME_RULE": "parts/vote_anytime_rule.poml", # 議論の途中でも投票できるとき、議論の段階に足す
+    "DEBRIEF_RULE": "parts/debrief_rule.poml",           # 振り返りの段階では、SPEAK_RULE をこれに差し替える
+    "MAP_NOTE": "parts/map_note.poml",
+    "TRUST_NOTE": "parts/trust_note.poml",
+    "FLOOR_RULE": "parts/floor_rule.poml",               # 挙手制の会議
+    "FREE_RULE": "parts/free_rule.poml",                 # 自由発言の会議
+}
+
+
+def __getattr__(name: str):
+    if name in RULE_FILES:
+        return render_prompt(RULE_FILES[name])
+    raise AttributeError(f"module 'core' has no attribute {name!r}")
+
 
 # ──────────────────────────────────────────────
 # ルールの文
 # ──────────────────────────────────────────────
-SPEAK_RULE = ("発言は speak ツールで各ターンに一度だけ行える。speak に渡した文章だけが他のプレイヤーに聞こえる。発言をするかの判断は各々に任せる。"
-              "1回の発言は長くても200文字くらいまでを目安に、要点をしぼって話す（極端に長い発言は途中で切れる）。")
-# 投票の段階では、システムプロンプトの SPEAK_RULE をこれに差し替える
-VOTE_RULE = ("今は投票の時間で、発言はできない。vote ツールで1回だけ投票する（生存者の名前か skip）。"
-             "誰に投票したかは集計のあとで全員に公開されるが、理由は公開されない。")
-# 議論の途中でも投票できるとき、議論の段階のシステムプロンプトに足す
-VOTE_ANYTIME_RULE = ("議論の途中でも、vote ツールでいつでも投票できる（1回だけ。あとから変えられない）。"
-                     "投票したことは全員に伝わるが、投票先は集計まで公開されない。投票したあとも、自分の番には発言する。"
-                     "ただし一度投票したら後で取り消す事は出来ないため、投票は慎重に。誰かが投票してもまだ様子を見るか即座に投票するかの判断は各々に任せる。"
-                     "生きている全員が投票したら、最後に投票した人がそのターンに発言したところで議論は終わる。")
-# 振り返りの段階では、システムプロンプトの SPEAK_RULE をこれに差し替える
-DEBRIEF_RULE = ("ゲームはもう終わった。今は発言も投票もできない（speak・vote はない）。"
-                "debrief ツールで、ゲームの振り返りに1回だけ答える。")
-
-MAP_NOTE = "/map.txt はマップの部屋と通路のつながり（全員が知っている情報）。"
+# SPEAK_RULE・VOTE_RULE・VOTE_ANYTIME_RULE・DEBRIEF_RULE・MAP_NOTE は brain/prompts/parts/ にある（上の RULE_FILES）
 # マップのつながり（手書きの図より。Skeld と同じ構造。/map.txt として全員に渡す）
 MAP_MD = """マップのつながり
 
@@ -179,54 +189,18 @@ def save_tips(tips_dir: Path, role: str, new_tips: list[str], changes: str, run_
 # ──────────────────────────────────────────────
 # プロンプト
 # ──────────────────────────────────────────────
-TRUST_NOTE = ("/trust.txt はあなたの各プレイヤーへの信頼度（0〜100）の記録。speak と vote には、生きているほかの全員への"
-              "今の信頼度（trust）を必ず付ける。前の値から変えた相手には、変えた理由（reasons）を短く書く。")
-
-
 def crew_prompt(name: str, style: str = "minimal", tips_text: str = "", use_map: bool = False,
                 rules_text: str = "", trust: bool = False) -> str:
-    head = (
-        f"あなたは Among Us のクルー {name}。8人中2人がインポスターだが、誰かは知らない。"
-        "/history.log はあなた自身の行動と目撃の記録、/meetings.log はこれまでの会議の発言記録（前の会議があればその記録と投票の結果も入っている）。"
-        + (MAP_NOTE if use_map else "")
-        + "会議で発言する前に、自分の記録をツールで確かめ、"
-    )
-    if trust:
-        head += TRUST_NOTE
-        if style == "tips":
-            return (head + rules_text + "記録と発言をもとに、誰をどれくらい信頼できるかを見直してから、"
-                    "日本語で短く発言する。" + tips_text + SPEAK_RULE)
-        return (head + rules_text + "他のプレイヤーの発言とあなたの記録をもとに信頼度を見直してから、"
-                "日本語で短く発言する。" + SPEAK_RULE)
-    if style == "tips":
-        return (head + rules_text + "記録と発言をもとに、誰がどれくらい怪しいかを update_belief で更新してから、"
-                "日本語で短く発言する。" + tips_text + SPEAK_RULE)
-    return (head + rules_text + "他のプレイヤーの発言とあなたの記録が食い違っていれば update_belief で評価を更新してから、"
-            "日本語で短く発言する。" + SPEAK_RULE)
+    """発言・投票のターンの system（クルー）。文面は brain/prompts/meeting/crewmate.poml"""
+    return render_prompt("meeting/crewmate.poml", {"name": name, "style": style, "tips": tips_text,
+                                                   "use_map": use_map, "rules": rules_text, "trust": trust})
 
 
 def imposter_prompt(name: str, mate: str, style: str = "minimal", tips_text: str = "", use_map: bool = False,
                     rules_text: str = "", trust: bool = False) -> str:
-    text = (
-        f"あなたは Among Us のインポスター {name}。相方のインポスターは {mate}。"
-        "/history.log はあなたの本当の行動の記録で、他のプレイヤーは読めない。"
-        "/meetings.log はこれまでの会議の発言記録（前の会議があればその記録と投票の結果も入っている）。"
-    )
-    if use_map:
-        text += MAP_NOTE
-    if style == "tips":
-        text += "会議で発言する前に、自分の記録をツールで確かめる。"  # クルーとそろえる
-    text += (
-        f"会議では、あなたと {mate} がインポスターだとばれないように、日本語で短く発言する。"
-        "前に自分が言ったことと矛盾しないように気をつける。"
-        + (TRUST_NOTE + f"あなたにとっての信頼度は、その人が自分たちにとって安全か（自分たちを疑っていなさそうか、"
-           f"怪しい行動を見ていないか）を表す。{mate} は 100 のままにする。" if trust else
-           "必要なら update_belief で他のプレイヤーへの評価をメモしてよい。")
-    )
-    if style == "tips":
-        text += tips_text
-    text += rules_text
-    return text + SPEAK_RULE
+    """発言・投票のターンの system（インポスター）。文面は brain/prompts/meeting/imposter.poml"""
+    return render_prompt("meeting/imposter.poml", {"name": name, "mate": mate, "style": style, "tips": tips_text,
+                                                   "use_map": use_map, "rules": rules_text, "trust": trust})
 
 
 # 事実の記録（行動履歴・会議記録・評価の記録）は本人が書き換えられないようにする
@@ -551,13 +525,7 @@ def coach_games_prompt(role: str, tips: list[str], version: int, digest: str, n_
 #   3. 話した人は、次に話してほしい人を指名できる（speak の nominate）
 #   4. 一番高い点数が quiet 以下になるか、発言の数が max_total に達したら議論を終える
 # ──────────────────────────────────────────────
-FLOOR_RULE = ("この会議には決まった発言順がない。話したい人が手を挙げ、話したい度合いの高い人から順に話す。"
-              "あなたの番が来たら speak で発言する。誰かに答えてほしいときは、speak の nominate にその人の名前を入れて指名できる"
-              "（指名された人は次に選ばれやすくなる）。")
-
-FREE_RULE = ("この会議には決まった発言順がない。誰でも好きなときに話せ、ほかの人も同時に考えている"
-             "（話したあと少しの間は話せない。議論の時間は決まっていて、過ぎたら投票に移る）。"
-             "いまは自分が話すと決めたところなので、speak で短く発言する。")
+# FLOOR_RULE（挙手制）・FREE_RULE（自由発言）は brain/prompts/parts/ にある（上の RULE_FILES）
 
 
 @dataclass
@@ -571,7 +539,6 @@ class FloorRules:
     last_call: bool = True        # 話したい人がいなくなったら、終える前に「最後の確認」でもう一度だけ聞く
 
 
-_ROLE_JA = {"crewmate": "クルー", "imposter": "インポスター"}
 
 
 BID_HISTORY_ROWS = 25
@@ -588,17 +555,8 @@ def bid_messages(name: str, role: str, chat_lines: list[str], spoke: int, nomina
                  free: bool = False) -> tuple[str, str]:
     """発言したい度を聞く (system, user)。chat_lines はこの会議のここまでの発言（「名前：発言」）。
     free なら自由発言の会議（手を挙げるのではなく、今すぐ自分から話すかどうか）"""
-    who = f"Among Us の{_ROLE_JA.get(role, role)} {name}" + (f"（相方のインポスターは {mate}）" if role == "imposter" and mate else "")
-    how = ("決まった発言順はなく、誰でも好きなときに話せる。いま自分から話すかどうかを決める。"
-           if free else "決まった発言順はなく、話したい人が手を挙げる。")
-    system = (f"あなたは {who}。今は会議の議論の途中で、{how}"
-              "ここまでの議論を見て、次に自分が話したい度合いを 0〜10 の整数で答える"
-              "（0：今は言うことがない、5：言いたいことがある、10：今すぐ反論や説明をしないとまずい）。"
-              "自分の記録に、まだ会議で出ていない目撃（誰をいつどこで見たか、死体の場所）があるときや、"
-              "まだ答えが出ていない質問に答えられるとき、確かめたい矛盾があるときは 5 以上にする。"
-              + ("いまは議論を終えて投票に移ろうとしている最後の確認。言い残したことや、"
-                 "投票の前に聞いておきたいことがあればここで手を挙げる。" if last_call else "") +
-              '次の形の JSON だけを返す：{"want": 整数, "reason": "一言"}')
+    system = render_prompt("meeting/bid.poml", {"name": name, "role": role, "mate": mate, "free": free,
+                                                "last_call": last_call})
     user = "ここまでの発言：\n" + ("\n".join(chat_lines[-30:]) if chat_lines else "（まだない）")
     user += f"\n\nあなたはこの会議でここまでに {spoke} 回話した。"
     if nominated_by:
@@ -629,14 +587,8 @@ def trust_notes(agent_dir: Path) -> str:
 def trust_start_messages(name: str, role: str, mate: str, history_md: str, prev: dict, targets: list,
                          situation: str) -> tuple[str, str]:
     """会議の始めに信頼度を見直させる (system, user)。ツールなしの短い呼び出し"""
-    if role == "imposter":
-        who = (f"Among Us のインポスター {name}（相方は {mate}）。ここでの信頼度は、その人が自分たちにとって安全か"
-               f"（自分たちを疑っていなさそうか、怪しい行動を見ていないか）を表す。{mate} は 100 のままにする")
-    else:
-        who = f"Among Us のクルー {name}。ここでの信頼度は、その人がクルー（味方）だとどれくらい信じられるかを表す"
-    system = (f"あなたは {who}。会議が始まったので、自分の記録をもとに、ほかのプレイヤーそれぞれへの信頼度を見直す。"
-              + trust_store.TRUST_RULE +
-              ' JSON だけを返す：{"trust": {"名前": 整数, ...}, "reasons": {"名前": "理由", ...}}')
+    system = render_prompt("meeting/trust_start.poml", {"name": name, "role": role, "mate": mate,
+                                                        "trust_rule": trust_store.TRUST_RULE})
     tail = history_tail(history_md, 40) or "（記録はまだない）"
     user = (f"{situation}\nこれまでの信頼度: {json.dumps(prev, ensure_ascii=False)}\n"
             f"あなたの行動と目撃の記録（新しいもの）:\n{tail}\n"
