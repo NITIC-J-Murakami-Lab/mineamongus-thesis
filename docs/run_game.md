@@ -19,7 +19,7 @@ VM で、リポジトリのフォルダから実行する。
 cd ~/mineamongus-thesis && git pull && bash scripts/deploy.sh
 ```
 
-最後に `[mineamongus2] 102 個入った（<コミット>）` と出れば OK（`brain/prompts/`・`brain/prompts_try/` のファイルが増えると数も増える）。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
+最後に `[mineamongus2] 103 個入った（<コミット>）` と出れば OK（`brain/prompts/`・`brain/prompts_try/` のファイルが増えると数も増える）。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
 
 - `brain/core.py` と `brain/meeting_server.py` も入れ替わるので、会議サーバー（③）を立てているときは、Ctrl+C して立て直す。
 - 試合やバッチを回している最中には入れない（回している試合のファイルが途中で変わる）。終わってから入れる。
@@ -466,6 +466,43 @@ mkdir -p ~/replay && docker cp mineamongus2:/root/MineLand/brain/runs/replay/. ~
 
 割り切り：デモの会議の結果は、そのあとの試合には反映しない。会議 2 以降を回すとき、前の会議は実際に起きたものを使う。
 探索中の動きは実戦のログのまま。
+
+## ⑪ 嘘の判定（試作）
+
+会議の発言を主張に分け、本人が知っていたこと（`system/<名前>/history.jsonl`）と事実（truth・track）で判定する（`brain/lies.py`）。
+考え方は `docs/research_direction.md`。LLM は発言を決まった形の主張に書き換えるだけで、嘘かどうかは規則で決める。
+API キーは `scripts/.env` から読む。モデルは既定で gpt-6-luna（`--model` で変えられる）。
+
+コンテナの中で、deepagents の環境に切り替えてから。
+
+```bash
+cd /root/MineLand/brain && python lies.py runs/replay --out runs/lies_replay --dry-run
+```
+
+```bash
+cd /root/MineLand/brain && python lies.py runs/replay --out runs/lies_replay
+```
+
+- 渡すのは試合のフォルダ（全会議）か、replay の結果のフォルダ（下の `rep*/replay.json` を全部探す）。いくつ並べてもよい。
+- replay の元の試合は `replay.json` に書いてある場所（`../replay_games/g14` など）で探す。見つからなければ `--games <置き場所>` で指定する。
+- `--dry-run`：発言の数と、LLM で切り出す必要のある数だけ数える（API を使わない）。
+- 切り出した主張は `<out>/claims_cache.jsonl` に控えるので、規則を直して回し直しても API は使わない。
+- 料金の目安：1 発言 1 回の呼び出しで、gpt-6-luna なら 1,000 発言で $0.5〜1 くらい。
+
+結果（`--out`）：
+
+| ファイル | 中身 |
+|---|---|
+| `report.md` | ① 主張の判定（役職ごと）・② インポスターの話の筋（キルの隠し方・避けられたミス・ミスのない嘘の割合）・③ 状況（キルごと）・④ 結果（AUC・信頼度の変化・票） |
+| `claims.jsonl` | 主張ごとの判定と根拠（記録のどの行と照らしたか）。手で確かめるときはこれを見る |
+| `stories.jsonl` | 会議ごと・インポスターごとの話の筋 |
+| `claims_cache.jsonl` | LLM が切り出した主張の控え |
+
+VM に取り出すとき（コンテナの外で）。
+
+```bash
+mkdir -p ~/lies && docker cp mineamongus2:/root/MineLand/brain/runs/lies_replay/. ~/lies/
+```
 
 ## 付録 A：VM を一から作り直すとき（済んでいる作業の記録）
 
