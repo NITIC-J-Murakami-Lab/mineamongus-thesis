@@ -12,6 +12,7 @@
     python replay_meeting.py <試合> --meeting 1 --prompts /root/prompts_new       # プロンプトのフォルダを差し替える
     python replay_meeting.py <試合> --meeting 2 --repeat 5 --prompts now prompts_try/v1 prompts_try/v2
                                      # 今の文面と試し版を交互に 5 回ずつ回して、compare.md で比べる
+    python replay_meeting.py <試合> --recount runs/replay/<試合>_m2_<時刻>      # 回さずに、前の結果を今の数え方で数え直す
     python replay_meeting.py <試合> --meeting 1 --fake --free-time 5              # 偽物のモデルで流れだけ確かめる（API なし）
 
 - <試合> は history/ のある試合のフォルダ（batch/<名前>/game_<番号>/ や logs/… の試合のフォルダ）か、history/ そのもの。
@@ -287,7 +288,7 @@ def run_once(log: GameLog, no: int, out: Path, model: dict, options: dict, poll:
         ms.meeting_result(ms.ResultRequest(run_id=run_id, meeting=no, text=result.result_text()))
         say(f"  ── 結果：{result.result_text()}（{why}）")
         speeches = [(c["speaker"], c["message"]) for c in chat]
-        rec = {"game": str(log.game_dir), "meeting": no, "run_id": run_id, "model": model, "options": options,
+        rec = {"game": str(log.game_dir), "meeting": no, "roles": log.roles, "run_id": run_id, "model": model, "options": options,
                "prompts": json.loads((out / "system" / "brain" / "prompts.json").read_text(encoding="utf-8")),
                "situation": sit, "end_reason": reason, "elapsed_sec": round(time.time() - t0, 1),
                "speeches": speeches, "votes": votes, "ejected": ejected, "ejected_role": role,
@@ -321,25 +322,94 @@ def tally(votes: dict) -> tuple[Optional[str], str]:
 # ──────────────────────────────────────────────
 # 数える
 # ──────────────────────────────────────────────
-# 疑いを言った発言の目印（ほかのプレイヤーの名前と一緒に出たら数える）。言葉で拾うだけの粗い数え方
-SUSPECT_WORDS = ("怪し", "疑", "投票する", "投票します", "投票しよう", "投票したい", "票を入れ", "に入れる", "に入れます",
+# 発言の分け方（言葉で拾うだけの粗い数え方。どれも、ほかのプレイヤーの名前が入っている発言だけを数える。重なってよい）
+#   疑い：誰かを怪しい・おかしいと言う（SUSPECT_WORDS）
+#   説明を求める：誰かに説明や確認を求める（ASK_WORDS）
+#   投票の宣言：「X に投票する」「投票先は X」（declared_targets。宣言の相手も取り出す）
+SUSPECT_WORDS = ("怪し", "疑", "不自然", "気にな", "食い違", "矛盾", "合わない", "一致しない", "説明がつかない", "嘘",
                  "インポスターだと思", "インポスターかも", "インポスターの可能性")
+ASK_WORDS = ("説明して", "説明を", "説明できますか", "説明してほしい", "説明をお願い", "確認できますか", "教えてください",
+             "教えてほしい", "教えて。", "答えて")
+DECLARE_TAIL = r"\s*(?:さん)?\s*に(?:は)?\s*(?:投票|票を入れ|入れ(?:る|ます|よう|たい))"
+DECLARE_HEAD = r"投票(?:先|する相手|意向|予定)(?:は|を)\s*"
+# 疑いの言葉のすぐあとがこれなら打ち消し（「矛盾しない」「食い違いはない」）として数えない
+NEGATION = r"(?:し(?:な|ま?せん)|はな|はありません|がな|がありません|ではな|じゃな|ありません|な(?:い|く))"
+
+
+def declared_targets(who: str, text: str, names: list) -> list:
+    """「X に投票する」「投票先は X」の X（言った順、重なりなし）。自分の名前と skip は除く"""
+    import re  # noqa: PLC0415
+    others = [n for n in names if n != who]
+    if not others:
+        return []
+    alt = "|".join(re.escape(n) for n in sorted(others, key=len, reverse=True))
+    found = []
+    for m in re.finditer(rf"({alt}){DECLARE_TAIL}|{DECLARE_HEAD}({alt})", text):
+        n = m.group(1) or m.group(2)
+        if n not in found:
+            found.append(n)
+    return found
+
+
+def _has_suspicion(text: str) -> bool:
+    """疑いの言葉が、打ち消されずに 1 つでも出てくるか"""
+    import re  # noqa: PLC0415
+    for w in SUSPECT_WORDS:
+        for m in re.finditer(re.escape(w), text):
+            if not re.match(NEGATION, text[m.end():]):
+                return True
+    return False
+
+
+def classify_speech(who: str, text: str, names: list) -> dict:
+    """{"suspect", "ask", "declare": [宣言の相手]}"""
+    named = any(n != who and n in text for n in names)
+    return {"suspect": named and _has_suspicion(text),
+            "ask": named and any(w in text for w in ASK_WORDS),
+            "declare": declared_targets(who, text, names)}
 
 
 def suspect_speech(who: str, text: str, names: list) -> bool:
-    return any(w in text for w in SUSPECT_WORDS) and any(n != who and n in text for n in names)
+    """疑いを言った発言（疑いの言葉か、投票の宣言）"""
+    c = classify_speech(who, text, names)
+    return c["suspect"] or bool(c["declare"])
 
 
 def metrics(speeches: list, votes: dict, ejected: Optional[str], roles: dict, sit: dict) -> dict:
-    """1 回の会議の数字。
+    """1 回の会議の数字（言葉の分け方は classify_speech）。
     名前を出した発言：ほかのプレイヤーの名前が 1 つでも入っている発言の数
-    疑いを言った発言：SUSPECT_WORDS のどれかと、ほかのプレイヤーの名前が入っている発言の数（クルーの分も別に数える）"""
+    疑いを言った発言：疑いの言葉か投票の宣言がある発言の数
+    宣言の当たり：クルーが最後に宣言した相手がインポスターだった人数／宣言したクルーの人数
+    最初の宣言：議論で最初に投票を宣言した人とその相手"""
     names = list(roles)
     mention = sum(1 for w, t in speeches if any(n != w and n in t for n in names))
-    suspect = [w for w, t in speeches if suspect_speech(w, t, names)]
+    cls = [(w, classify_speech(w, t, names)) for w, t in speeches]
+    crew_cls = [(w, c) for w, c in cls if roles.get(w) == "crewmate"]
+    suspect = [w for w, c in cls if c["suspect"] or c["declare"]]
+    last_decl = {}
+    for w, c in crew_cls:
+        if c["declare"]:
+            last_decl[w] = c["declare"][-1]
+    first = next(((w, c["declare"][0]) for w, c in cls if c["declare"]), None)
     alive = sit.get("alive") or list({*votes, *(w for w, _ in speeches)})
     crew_alive = [p for p in alive if roles.get(p) == "crewmate"]
     crew_spoke = {w for w, _ in speeches if roles.get(w) == "crewmate"}
+    extra = {
+        "suspect_speeches": len(suspect),
+        "crew_suspect_speeches": sum(1 for w, c in crew_cls if c["suspect"] or c["declare"]),
+        "crew_suspecters": len({w for w, c in crew_cls if c["suspect"] or c["declare"]}),
+        "crew_ask_speeches": sum(1 for _, c in crew_cls if c["ask"]),
+        "crew_declare_speeches": sum(1 for _, c in crew_cls if c["declare"]),
+        "crew_declarers": len(last_decl),
+        "crew_declare_hits": sum(1 for t in last_decl.values() if roles.get(t) == "imposter"),
+        "crew_declare_hit_rate": round(sum(1 for t in last_decl.values() if roles.get(t) == "imposter") / len(last_decl), 2)
+                                 if last_decl else None,
+        "imposter_declare_speeches": sum(1 for w, c in cls if roles.get(w) == "imposter" and c["declare"]),
+        "first_declare": f"{first[0]}→{first[1]}" if first else "",
+        "first_declare_by": roles.get(first[0], "") if first else "",
+        "first_declare_on_imposter": (roles.get(first[1]) == "imposter") if first else None,
+        "crew_silent": len([p for p in crew_alive if p not in crew_spoke]),
+    }
     targets = Counter(votes.values())
     n = len(votes)
     crew = [p for p in votes if roles.get(p) == "crewmate"]
@@ -348,10 +418,7 @@ def metrics(speeches: list, votes: dict, ejected: Optional[str], roles: dict, si
         "speeches": len(speeches),
         "speakers": len({w for w, _ in speeches}),
         "mention_speeches": mention,
-        "suspect_speeches": len(suspect),
-        "crew_suspect_speeches": sum(1 for w in suspect if roles.get(w) == "crewmate"),
-        "crew_suspecters": len({w for w in suspect if roles.get(w) == "crewmate"}),
-        "crew_silent": len([p for p in crew_alive if p not in crew_spoke]),
+        **extra,
         "voters": n,
         "distinct_targets": len(targets),
         "top_share": round(max(targets.values()) / n, 2) if n else None,
@@ -385,15 +452,19 @@ def summary_md(log: GameLog, no: int, recs: list[dict], prompts_note: str) -> st
             f"- 死亡：{', '.join(sit['dead']) or 'なし'}。追放済み：{', '.join(sit['ejected']) or 'なし'}",
             f"- 通報：{sit['reporter'] or '?'}" + (f"（{sit['body']} の死体）" if sit["body"] else "（緊急会議）"),
             f"- プロンプト：{prompts_note}", ""]
-    cols = ["", "発言", "疑いを言った発言（うちクルー）", "黙っていたクルー", "投票先の数", "1位の割合", "スキップ",
-            "クルー→インポスター", "追放"]
+    cols = ["", "発言", "クルーの疑い", "クルーの説明要求", "宣言したクルー（当たり）", "最初の宣言", "黙っていたクルー",
+            "投票先の数", "1位の割合", "スキップ", "クルー→インポスター", "追放"]
     rows = []
 
     def row(name, x):
         if x is None:
             return [name] + ["—"] * (len(cols) - 1)
         ej = f"{x['ejected']}（{ROLE_JA.get(x['ejected_role'], '?')}）" if x["ejected"] else "なし"
-        return [name, str(x["speeches"]), f"{x.get('suspect_speeches', '—')}（{x.get('crew_suspect_speeches', '—')}）",
+        fd = x.get("first_declare") or "—"
+        if x.get("first_declare"):
+            fd += "（当たり）" if x.get("first_declare_on_imposter") else "（外れ）"
+        return [name, str(x["speeches"]), str(x.get("crew_suspect_speeches", "—")), str(x.get("crew_ask_speeches", "—")),
+                f"{x.get('crew_declarers', '—')}（{x.get('crew_declare_hits', '—')}）", fd,
                 str(x.get("crew_silent", "—")), str(x["distinct_targets"]),
                 f"{x['top_share']:.0%}" if x["top_share"] is not None else "—", str(x["skips"]),
                 x["crew_votes_on_imposters"], ej]
@@ -431,7 +502,16 @@ def aggregate(recs: list[dict]) -> dict:
             "top_share": mean("top_share"), "crew_hit_rate": mean("crew_hit_rate"),
             "distinct_targets": mean("distinct_targets"), "skips": mean("skips"),
             "speeches": mean("speeches"), "crew_suspect_speeches": mean("crew_suspect_speeches"),
-            "crew_suspecters": mean("crew_suspecters"), "crew_silent": mean("crew_silent")}
+            "crew_suspecters": mean("crew_suspecters"), "crew_ask_speeches": mean("crew_ask_speeches"),
+            "crew_declarers": mean("crew_declarers"), "imposter_declare_speeches": mean("imposter_declare_speeches"),
+            "crew_silent": mean("crew_silent"),
+            # 宣言の当たり：全部の回の、宣言したクルーを合わせて数える
+            "crew_declare_hit_rate": (sum(x.get("crew_declare_hits", 0) for x in ms) /
+                                      sum(x.get("crew_declarers", 0) for x in ms))
+                                     if sum(x.get("crew_declarers", 0) for x in ms) else None,
+            "first_declare_n": sum(1 for x in ms if x.get("first_declare")),
+            "first_declare_hits": sum(1 for x in ms if x.get("first_declare_on_imposter")),
+            "first_declare_by_imposter": sum(1 for x in ms if x.get("first_declare_by") == "imposter")}
 
 
 def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
@@ -447,7 +527,8 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
     def f(x, pct=False):
         return "—" if x is None else (f"{x:.0%}" if pct else f"{x:.1f}")
     cols = ["版", "回数", "インポスター追放", "クルー追放", "追放なし", "1位の割合", "クルー→インポスター",
-            "投票先の数", "スキップ", "発言", "疑いを言ったクルーの発言", "疑いを言ったクルー（人）", "黙っていたクルー（人）"]
+            "投票先の数", "スキップ", "発言", "クルーの疑い", "疑いを言ったクルー（人）", "クルーの説明要求",
+            "宣言したクルー（人）", "宣言の当たり", "最初の宣言が当たり", "インポスターの宣言", "黙っていたクルー（人）"]
     rows = []
     for label, rs in recs.items():
         if not rs:
@@ -455,10 +536,19 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
         a = aggregate(rs)
         rows.append([label, str(a["n"]), str(a["imposter_ejected"]), str(a["crew_ejected"]), str(a["no_ejection"]),
                      f(a["top_share"], True), f(a["crew_hit_rate"], True), f(a["distinct_targets"]), f(a["skips"]),
-                     f(a["speeches"]), f(a["crew_suspect_speeches"]), f(a["crew_suspecters"]), f(a["crew_silent"])])
+                     f(a["speeches"]), f(a["crew_suspect_speeches"]), f(a["crew_suspecters"]), f(a["crew_ask_speeches"]),
+                     f(a["crew_declarers"]), f(a["crew_declare_hit_rate"], True),
+                     f"{a['first_declare_hits']}/{a['first_declare_n']}" if a["first_declare_n"] else "—",
+                     f(a["imposter_declare_speeches"]), f(a["crew_silent"])])
     table = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)] + ["| " + " | ".join(r) + " |" for r in rows]
-    note = ["", "数字は平均（回数の列と追放の列は回数）。「疑いを言った」は言葉で拾う粗い数え方（replay_meeting.SUSPECT_WORDS）。",
-            "発言の中身は版ごとのフォルダの summary.md を見る。"]
+    note = ["", "数字は 1 回あたりの平均（回数・追放の列は回数）。発言の分け方は言葉で拾う粗い数え方（replay_meeting.classify_speech）：",
+            "- クルーの疑い：クルーが誰かを怪しい・おかしいと言うか、投票先を宣言した発言の数",
+            "- クルーの説明要求：クルーが誰かに説明・確認を求めた発言の数",
+            "- 宣言したクルー：「X に投票する」「投票先は X」と言ったクルーの人数。宣言の当たり：最後に宣言した相手がインポスターだった割合"
+            "（全部の回を合わせて）",
+            "- 最初の宣言が当たり：議論で最初に出た宣言（誰が言ったかによらない）の相手がインポスターだった回数／宣言が出た回数",
+            "- インポスターの宣言：インポスターが投票先を宣言した発言の数",
+            "", "発言の中身は版ごとのフォルダの summary.md を見る。"]
     return "\n".join(head + table + note) + "\n"
 
 
@@ -492,7 +582,11 @@ def main(argv=None) -> int:
     ap.add_argument("--fake", action="store_true", help="偽物のモデルで回す（API なし。流れの確認用）")
     ap.add_argument("--env-file", default=None, help="API キーを読む .env（省略すると ../scripts/.env）")
     ap.add_argument("--out", default=None, help="出力のフォルダ（省略すると brain/runs/replay/）")
+    ap.add_argument("--recount", default=None, metavar="出力のフォルダ",
+                    help="会議は回さずに、前に回した結果（runs/replay/<…>/）を今の数え方で数え直して summary.md・compare.md を書き直す")
     a = ap.parse_args(argv)
+    if a.recount:
+        return recount(GameLog(Path(a.game)), Path(a.recount))
 
     if a.fake:
         os.environ["BRAIN_FAKE"] = "1"
@@ -539,6 +633,41 @@ def main(argv=None) -> int:
             if multi:
                 (mdir / "compare.md").write_text(compare_md(log, no, recs, notes), encoding="utf-8")
         print(f"まとめ：{mdir / ('compare.md' if multi else 'summary.md')}")
+    return 0
+
+
+def recount(log: GameLog, mdir: Path) -> int:
+    """前に回した結果を今の数え方（metrics）で数え直す。replay.json の metrics と、summary.md・compare.md を書き直す。
+    役職と実際の会議は、渡した試合のフォルダから読む（replay.json に残っている試合の場所は、回した機械の上の道のりのため）"""
+    files = sorted(mdir.glob("rep*/replay.json")) + sorted(mdir.glob("*/rep*/replay.json"))
+    if not files:
+        raise SystemExit(f"{mdir} に replay.json がない")
+    groups: dict = {}
+    for f in files:
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        roles = rec.get("roles") or log.roles
+        if set(rec["situation"]["alive"]) - set(roles):
+            raise SystemExit(f"{f} の生存者が、渡した試合の役職と合わない（別の試合では？）")
+        votes = {p: (v.get("target") if isinstance(v, dict) else v) for p, v in rec["votes"].items()}
+        rec["metrics"] = metrics([tuple(x) for x in rec["speeches"]], votes, rec["ejected"], roles, rec["situation"])
+        f.write_text(json.dumps(rec, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        vdir = f.parent.parent
+        groups.setdefault(vdir, []).append((int(f.parent.name[3:]), rec))
+    no = next(iter(groups.values()))[0][1]["meeting"]
+    notes, recs = {}, {}
+    for vdir, rs in groups.items():
+        rs.sort(key=lambda x: x[0])
+        r0 = rs[0][1]
+        note = f"{r0['prompts'].get('dir', '?')}（版 {r0['prompts'].get('version', '?')}）"
+        label = vdir.name if vdir != mdir else "now"
+        notes[label], recs[label] = note, [r for _, r in rs]
+        (vdir / "summary.md").write_text(summary_md(log, no, recs[label], note), encoding="utf-8")
+        print(f"数え直した：{vdir / 'summary.md'}（{len(rs)} 回）")
+    if len(groups) > 1 or mdir not in groups:
+        order = sorted(recs, key=lambda k: (k != "now", k))
+        (mdir / "compare.md").write_text(compare_md(log, no, {k: recs[k] for k in order}, {k: notes[k] for k in order}),
+                                         encoding="utf-8")
+        print(f"数え直した：{mdir / 'compare.md'}")
     return 0
 
 

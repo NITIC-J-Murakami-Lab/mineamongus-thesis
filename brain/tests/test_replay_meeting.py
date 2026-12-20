@@ -114,6 +114,30 @@ def test_replay_meeting_2_with_fake_model(game, tmp_path):
     assert not (game / "history" / "agents" / "James" / "meetings.log").exists()
 
 
+def test_classify_speech():
+    names = ["James", "Noah", "Ethan", "Olivia"]
+    c = rm.classify_speech
+    assert c("Olivia", "Noah の経路は不自然です", names) == {"suspect": True, "ask": False, "declare": []}
+    assert c("Olivia", "Noah の説明は私の記録と矛盾しない", names)["suspect"] is False          # 打ち消し
+    assert c("Olivia", "Ethan、そこからどこへ向かったか説明できますか？", names)["ask"] is True
+    assert c("Olivia", "食い違いが気になる。私は James に投票します", names)["declare"] == ["James"]
+    assert c("Olivia", "現時点の投票意向は James です", names)["declare"] == ["James"]
+    assert c("Olivia", "Noah に入れる。いや Ethan に投票する", names)["declare"] == ["Noah", "Ethan"]
+    assert c("Olivia", "私（Olivia）に投票しないで", names)["declare"] == []                 # 自分の名前は除く
+
+
+def test_declare_metrics():
+    roles = {"A": "crewmate", "B": "crewmate", "C": "crewmate", "X": "imposter", "Y": "imposter"}
+    speeches = [("X", "A に投票します"), ("A", "X が怪しい。X に投票する"), ("B", "C に投票する"), ("B", "やっぱり X に入れる"),
+                ("C", "Y、説明してください")]
+    m = rm.metrics(speeches, {"A": "X", "B": "X", "C": "Y", "X": "A", "Y": "A"}, "X", roles,
+                   {"alive": list(roles)})
+    assert m["first_declare"] == "X→A" and m["first_declare_by"] == "imposter" and m["first_declare_on_imposter"] is False
+    assert m["crew_declarers"] == 2 and m["crew_declare_hits"] == 2      # B は最後に X と言い直した
+    assert m["crew_ask_speeches"] == 1 and m["imposter_declare_speeches"] == 1
+    assert m["crew_suspect_speeches"] == 3 and m["crew_silent"] == 0
+
+
 def test_suspect_speech_needs_a_word_and_another_name():
     names = ["Ethan", "Noah", "Olivia"]
     assert rm.suspect_speech("Olivia", "Ethan が怪しいと思う", names)
@@ -142,3 +166,8 @@ def test_compare_prompt_versions(game, tmp_path):
     assert rec["prompts"]["dir"] == str(alt)
     compare = (mdir / "compare.md").read_text(encoding="utf-8")
     assert "| now | 2 |" in compare and "| alt | 2 |" in compare
+    # 数え直し（会議は回さない）。replay.json の metrics と compare.md が書き直される
+    (mdir / "compare.md").unlink()
+    assert rm.main([str(game), "--recount", str(mdir)]) == 0
+    assert "| now | 2 |" in (mdir / "compare.md").read_text(encoding="utf-8")
+    assert "crew_declarers" in json.loads((mdir / "now" / "rep1" / "replay.json").read_text(encoding="utf-8"))["metrics"]
