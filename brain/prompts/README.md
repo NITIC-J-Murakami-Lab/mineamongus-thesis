@@ -7,7 +7,7 @@
 
 試合ごとに、使ったプロンプトの版（このフォルダのハッシュ）が `system/brain/prompts.json` に残る。
 
-直したプロンプトを試すときは、このフォルダを写して直し、会議のデモ（`brain/replay_meeting.py --prompts <写したフォルダ>`）で
+直したプロンプトを試すときは、このフォルダを写して直し、Meeting replay（`brain/replay_meeting.py --prompts <写したフォルダ>`）で
 同じ会議の場面を回して比べる（`docs/run_game.md` ⑩）。環境変数 `BRAIN_PROMPTS_DIR` でも差し替えられる。
 写した試し版は `brain/prompts_try/<版>/` に置く（今ある版と変えたところは `brain/prompts_try/README.md`）。
 
@@ -29,7 +29,7 @@ brain/prompts/
 
 system にするか user にするかは Python 側（`render` を呼ぶ側）が決める。`.poml` には文章だけを書く。
 
-user のメッセージ（話したい度の「ここまでの発言」と記録、ターンの呼びかけ「会議1・あなたの2回目の番です」など）は
+user のメッセージ（Bid の「ここまでの発言」と記録、ターンの呼びかけ「会議1・あなたの2回目の番です」など）は
 POML にしない。中身のほとんどが毎回変わるデータ（発言・記録）で、使い回しが効かず、
 呼ぶたびに展開の 0.7 秒が `--realtime` の会議に足されるため。これらは今までどおり core.py / meeting_server.py で組み立てる。
 
@@ -62,8 +62,8 @@ python prompt_render.py --update-golden                       # 文面をわざ�
 | `parts/*.poml` | なし |
 | `meeting/crewmate.poml` | `name`（例 Noah）、`style`（`"minimal"` か `"tips"`）、`tips`（tips の文。minimal なら空）、`use_map`、`rules`（試合の状況とルールの文。なければ空）、`trust`（真偽） |
 | `meeting/imposter.poml` | 上に加えて `mate`（相方のインポスター） |
-| `meeting/bid.poml` | `name`、`role`（`"crewmate"` か `"imposter"`）、`mate`（クルーなら空）、`free`（自由発言の会議か）、`last_call`（議論を終える前の最後の確認か） |
-| `meeting/trust_start.poml` | `name`、`role`、`mate`、`trust_rule`（`mineland/aria/trust_store.py` の `TRUST_RULE`。探索中の信頼度でも使う文なので、そちらを元にして渡す） |
+| `meeting/bid.poml` | `name`、`role`（`"crewmate"` か `"imposter"`）、`mate`（クルーなら空）、`free`（Free floor の会議か）、`last_call`（議論を終える前の Last call か） |
+| `meeting/trust_start.poml` | `name`、`role`、`mate`、`trust_rule`（`mineland/aria/trust_store.py` の `TRUST_RULE`。探索中の Trust score でも使う文なので、そちらを元にして渡す） |
 
 ## 書き方の決まり
 

@@ -2,17 +2,17 @@
 
 > 文面は `brain/prompts/` の .poml で管理している（書き方は `brain/prompts/README.md`）。
 
-本番の設定（`--meeting brain --floor free`、tips なし＝`--brain-crew-style` / `--brain-imposter-style` の既定 minimal、信頼度あり、マップあり、ルールあり）で `brain/core.py` の関数から組み立てた原文。
+本番の設定（`--meeting brain --floor free`、tips なし＝`--brain-crew-style` / `--brain-imposter-style` の既定 minimal、Trust score あり、マップあり、ルールあり）で `brain/core.py` の関数から組み立てた原文。
 名前と状況は例（Noah＝クルー、Michael・Olivia＝インポスター、James が死亡）。探索のプロンプトは [prompts.md](prompts.md)。
 
-自由発言の会議では、1回の発言ごとに次の順で呼ぶ。
+Free floor の会議では、1回の発言ごとに次の順で呼ぶ。
 
-1. 会議の始めに1回だけ：信頼度の見直し（ツールなし、JSON で返す）
-2. 新しい発言が出るたび：話したい度（ツールなし、0〜10）。5 以上なら 3 へ
+1. 会議の始めに1回だけ：Trust score の見直し（ツールなし、JSON で返す）
+2. 新しい発言が出るたび：Bid（ツールなし、0〜10）。5 以上なら 3 へ
 3. 発言のターン（deepagents。ファイルを読むツール ls・read_file・grep・glob と speak。書くツールは渡さない）
 4. 議論が終わったら：投票のターン（vote）
 
-## 1. 信頼度の見直し（会議の始め）
+## 1. Trust score の見直し（会議の始め）
 
 system:
 
@@ -30,7 +30,7 @@ user（例）:
 信頼度を出す相手: Steve
 ```
 
-## 2. 話したい度
+## 2. Bid
 
 system:
 

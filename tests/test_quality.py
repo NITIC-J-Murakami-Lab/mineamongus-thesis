@@ -97,9 +97,9 @@ def test_compare_pairs_by_seed():
     assert len(pairs) == 10 and info == {"only_a": 1, "only_b": 1, "dropped": 1}
     text = batch.compare(rows, "parity", "official")
     assert "同じ seed の組 10 組" in text
-    assert "| インポスターの勝率 | 80%" in text and "+50.0 点" in text
+    assert "| Imposter win rate | 80%" in text and "+50.0 pt" in text
     assert f"McNemar p = {batch.mcnemar_exact(6, 1):.3f}（parity だけ勝ち 6・official だけ勝ち 1）" in text
-    assert "| クルーの票のうちインポスター | 25% | 50% | -25.0 点 |" in text
+    assert "| Crew hit rate | 25% | 50% | -25.0 pt |" in text
     assert "どちらかが使えない組 1 組を外した" in text and "parity だけ 1・official だけ 1" in text
 
 
@@ -159,7 +159,7 @@ def test_misejection_in_summary_and_compare():
     assert batch._misejection_rate(rows[:3]) == 0.8
     assert batch._misejection_rate([row("parity", 9, 0, 0)]) is None          # 追放がなければ出さない
     text = batch.summarize(rows)
-    assert "誤追放（追放のうちクルー）" in text.splitlines()[0]
+    assert "Mis-ejection rate" in text.splitlines()[0]
     assert f"| {batch._pct(1, 5)} | {batch._pct(4, 5)} |" in text                  # 追放のうちインポスター・誤追放
     cmp = batch.compare(rows, "parity", "official")
-    assert "| 誤追放（追放のうちクルー） | 80%（追放 5） | 25%（追放 4） | +55.0 点 |" in cmp
+    assert "| Mis-ejection rate | 80%（ejections 5） | 25%（ejections 4） | +55.0 pt |" in cmp

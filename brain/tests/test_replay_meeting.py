@@ -109,7 +109,7 @@ def test_replay_meeting_2_with_fake_model(game, tmp_path):
     assert "会議1 結果：誰も追放されなかった" in meetings
     assert "会議2（tick 3000 開始。James が Steve の死体を通報）" in meetings
     summary = (mdir / "summary.md").read_text(encoding="utf-8")
-    assert "| 実際 |" in summary and "| デモ 1 |" in summary
+    assert "| Actual |" in summary and "| Replay 1 |" in summary
     # 元の試合のフォルダは書き換えない
     assert not (game / "history" / "agents" / "James" / "meetings.log").exists()
 

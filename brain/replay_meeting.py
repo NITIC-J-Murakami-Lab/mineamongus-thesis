@@ -54,6 +54,7 @@ for _p in (str(BRAIN), str(REPO)):
         sys.path.insert(0, _p)
 
 ROLE_JA = {"crewmate": "クルー", "imposter": "インポスター"}
+ROLE_EN = {"crewmate": "crew", "imposter": "imposter"}
 
 
 # ──────────────────────────────────────────────
@@ -452,35 +453,36 @@ def summary_md(log: GameLog, no: int, recs: list[dict], prompts_note: str) -> st
             f"- 死亡：{', '.join(sit['dead']) or 'なし'}。追放済み：{', '.join(sit['ejected']) or 'なし'}",
             f"- 通報：{sit['reporter'] or '?'}" + (f"（{sit['body']} の死体）" if sit["body"] else "（緊急会議）"),
             f"- プロンプト：{prompts_note}", ""]
-    cols = ["", "発言", "クルーの疑い", "クルーの説明要求", "宣言したクルー（当たり）", "最初の宣言", "黙っていたクルー",
-            "投票先の数", "1位の割合", "スキップ", "クルー→インポスター", "追放"]
+    # 列の名前は英語（意味は docs/glossary.md）
+    cols = ["", "Speeches", "Accusations (crew)", "Inquiries (crew)", "Declarers (crew, hits)", "First declaration",
+            "Silent crew", "Vote spread", "Top vote share", "Skips", "Crew hits", "Ejected"]
     rows = []
 
     def row(name, x):
         if x is None:
             return [name] + ["—"] * (len(cols) - 1)
-        ej = f"{x['ejected']}（{ROLE_JA.get(x['ejected_role'], '?')}）" if x["ejected"] else "なし"
+        ej = f"{x['ejected']} ({ROLE_EN.get(x['ejected_role'], '?')})" if x["ejected"] else "none"
         fd = x.get("first_declare") or "—"
         if x.get("first_declare"):
-            fd += "（当たり）" if x.get("first_declare_on_imposter") else "（外れ）"
+            fd += " (hit)" if x.get("first_declare_on_imposter") else " (miss)"
         return [name, str(x["speeches"]), str(x.get("crew_suspect_speeches", "—")), str(x.get("crew_ask_speeches", "—")),
                 f"{x.get('crew_declarers', '—')}（{x.get('crew_declare_hits', '—')}）", fd,
                 str(x.get("crew_silent", "—")), str(x["distinct_targets"]),
                 f"{x['top_share']:.0%}" if x["top_share"] is not None else "—", str(x["skips"]),
                 x["crew_votes_on_imposters"], ej]
-    rows.append(row("実際", real))
+    rows.append(row("Actual", real))
     for i, r in enumerate(recs, 1):
-        rows.append(row(f"デモ {i}", r["metrics"]))
+        rows.append(row(f"Replay {i}", r["metrics"]))
     table = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)] + ["| " + " | ".join(r) + " |" for r in rows]
     agg = []
     if len(recs) > 1:
         ms = [r["metrics"] for r in recs]
         hit = [x["crew_hit_rate"] for x in ms if x["crew_hit_rate"] is not None]
-        agg = ["", f"デモ {len(recs)} 回：インポスターが追放 {sum(x['imposter_ejected'] for x in ms)} 回、"
-                   f"クルーが追放 {sum(1 for x in ms if x['ejected'] and not x['imposter_ejected'])} 回、"
-                   f"追放なし {sum(1 for x in ms if not x['ejected'])} 回。"
-                   f"投票先の数の平均 {sum(x['distinct_targets'] for x in ms) / len(ms):.1f}、"
-                   f"クルーの票がインポスターに入った割合の平均 {sum(hit) / len(hit):.0%}" if hit else ""]
+        agg = ["", f"Replay {len(recs)} 回：Imposter ejected {sum(x['imposter_ejected'] for x in ms)} 回、"
+                   f"Crew ejected {sum(1 for x in ms if x['ejected'] and not x['imposter_ejected'])} 回、"
+                   f"No ejection {sum(1 for x in ms if not x['ejected'])} 回。"
+                   f"Vote spread の平均 {sum(x['distinct_targets'] for x in ms) / len(ms):.1f}、"
+                   f"Crew hit rate の平均 {sum(hit) / len(hit):.0%}" if hit else ""]
     body = ["", transcript(f"会議{no}（実際）", m.speeches, m.votes, m.result_text() if m.has_result else "（記録なし）",
                            log.roles)]
     body += [transcript(f"会議{no}（デモ {i}）", r["speeches"], r["votes"], r["result"], log.roles)
@@ -526,9 +528,10 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
 
     def f(x, pct=False):
         return "—" if x is None else (f"{x:.0%}" if pct else f"{x:.1f}")
-    cols = ["版", "回数", "インポスター追放", "クルー追放", "追放なし", "1位の割合", "クルー→インポスター",
-            "投票先の数", "スキップ", "発言", "クルーの疑い", "疑いを言ったクルー（人）", "クルーの説明要求",
-            "宣言したクルー（人）", "宣言の当たり", "最初の宣言が当たり", "インポスターの宣言", "黙っていたクルー（人）"]
+    # 列の名前は英語（意味は docs/glossary.md）
+    cols = ["Version", "Runs", "Imposter ejected", "Crew ejected", "No ejection", "Top vote share", "Crew hit rate",
+            "Vote spread", "Skips", "Speeches", "Accusations (crew)", "Accusers (crew)", "Inquiries (crew)",
+            "Declarers (crew)", "Declaration hit rate", "First declaration hits", "Declarations (imposter)", "Silent crew"]
     rows = []
     for label, rs in recs.items():
         if not rs:
@@ -541,13 +544,14 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
                      f"{a['first_declare_hits']}/{a['first_declare_n']}" if a["first_declare_n"] else "—",
                      f(a["imposter_declare_speeches"]), f(a["crew_silent"])])
     table = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)] + ["| " + " | ".join(r) + " |" for r in rows]
-    note = ["", "数字は 1 回あたりの平均（回数・追放の列は回数）。発言の分け方は言葉で拾う粗い数え方（replay_meeting.classify_speech）：",
-            "- クルーの疑い：クルーが誰かを怪しい・おかしいと言うか、投票先を宣言した発言の数",
-            "- クルーの説明要求：クルーが誰かに説明・確認を求めた発言の数",
-            "- 宣言したクルー：「X に投票する」「投票先は X」と言ったクルーの人数。宣言の当たり：最後に宣言した相手がインポスターだった割合"
-            "（全部の回を合わせて）",
-            "- 最初の宣言が当たり：議論で最初に出た宣言（誰が言ったかによらない）の相手がインポスターだった回数／宣言が出た回数",
-            "- インポスターの宣言：インポスターが投票先を宣言した発言の数",
+    note = ["", "数字は 1 回あたりの平均（Runs・ejected の列は回数）。発言の分け方は言葉で拾う粗い数え方（replay_meeting.classify_speech）。"
+            "用語の意味は docs/glossary.md：",
+            "- Accusations (crew)：クルーが誰かを怪しい・おかしいと言うか、投票先を宣言した発言の数。Accusers はその人数",
+            "- Inquiries (crew)：クルーが誰かに説明・確認を求めた発言の数",
+            "- Declarers (crew)：「X に投票する」「投票先は X」と言ったクルーの人数。Declaration hit rate：最後に宣言した相手が"
+            "インポスターだった割合（全部の回を合わせて）",
+            "- First declaration hits：議論で最初に出た宣言（誰が言ったかによらない）の相手がインポスターだった回数／宣言が出た回数",
+            "- Declarations (imposter)：インポスターが投票先を宣言した発言の数",
             "", "発言の中身は版ごとのフォルダの summary.md を見る。"]
     return "\n".join(head + table + note) + "\n"
 

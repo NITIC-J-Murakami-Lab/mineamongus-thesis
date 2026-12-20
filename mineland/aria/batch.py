@@ -287,9 +287,10 @@ def summarize(rows: Sequence[Dict[str, Any]], max_aria: int = 0) -> str:
     by: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
         by.setdefault(group_key(r), []).append(r)
-    lines = ["| 条件 | 試合（使えた / 全部） | インポスターの勝率 | 追放のうちインポスター | 誤追放（追放のうちクルー） | "
-             "クルーの票のうちインポスター | クルーの票のスキップ | 勝ち方（キル・時間切れ / タスク / 追放） | キル（中央値） | "
-             "長さ tick（中央値） | 自分で通報 | 費用（全部の試合） |",
+    # 列の名前は英語（意味は docs/glossary.md）
+    lines = ["| Condition | Games (usable / all) | Imposter win rate | Correct ejection rate | Mis-ejection rate | "
+             "Crew hit rate | Crew skip rate | Win type (kill・timeout / task / vote) | Kills (median) | "
+             "Length in ticks (median) | Self-report rate | Cost (all games) |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for cond, rs in sorted(by.items()):
         ok = [r for r in rs if usable(r, max_aria)]
@@ -382,10 +383,10 @@ def compare(rows: Sequence[Dict[str, Any]], a: str, b: str, max_aria: int = 0) -
     diff = (wa - wb) / n
     ci = _bootstrap(pairs, lambda ps: (sum(x["winner"] == "imposter" for x, _ in ps)
                                        - sum(y["winner"] == "imposter" for _, y in ps)) / len(ps))
-    lines += ["| 指標 | " + a + " | " + b + " | 差（" + a + " − " + b + "） | 95% 区間（組のブートストラップ） | 検定 |",
+    lines += ["| Metric | " + a + " | " + b + " | Diff (" + a + " − " + b + ") | 95% CI (paired bootstrap) | Test |",
               "|---|---|---|---|---|---|",
-              f"| インポスターの勝率 | {_pct(wa, n)} | {_pct(wb, n)} | {diff * 100:+.1f} 点 | "
-              + (f"{ci[0] * 100:+.1f}〜{ci[1] * 100:+.1f} 点" if ci else "-")
+              f"| Imposter win rate | {_pct(wa, n)} | {_pct(wb, n)} | {diff * 100:+.1f} pt | "
+              + (f"{ci[0] * 100:+.1f}〜{ci[1] * 100:+.1f} pt" if ci else "-")
               + f" | McNemar p = {mcnemar_exact(only_a, only_b):.3f}（{a} だけ勝ち {only_a}・{b} だけ勝ち {only_b}） |"]
     va, vb = _vote_rate([x for x, _ in pairs]), _vote_rate([y for _, y in pairs])
     if va is not None and vb is not None:
@@ -393,8 +394,8 @@ def compare(rows: Sequence[Dict[str, Any]], a: str, b: str, max_aria: int = 0) -
             x, y = _vote_rate([p[0] for p in ps]), _vote_rate([p[1] for p in ps])
             return None if x is None or y is None else x - y
         vci = _bootstrap(pairs, vstat)
-        lines.append(f"| クルーの票のうちインポスター | {va * 100:.0f}% | {vb * 100:.0f}% | {(va - vb) * 100:+.1f} 点 | "
-                     + (f"{vci[0] * 100:+.1f}〜{vci[1] * 100:+.1f} 点" if vci else "-") + " | - |")
+        lines.append(f"| Crew hit rate | {va * 100:.0f}% | {vb * 100:.0f}% | {(va - vb) * 100:+.1f} pt | "
+                     + (f"{vci[0] * 100:+.1f}〜{vci[1] * 100:+.1f} pt" if vci else "-") + " | - |")
     ma, mb = _misejection_rate([x for x, _ in pairs]), _misejection_rate([y for _, y in pairs])
     if ma is not None and mb is not None:
         def mstat(ps):
@@ -402,9 +403,9 @@ def compare(rows: Sequence[Dict[str, Any]], a: str, b: str, max_aria: int = 0) -
             return None if x is None or y is None else x - y
         mci = _bootstrap(pairs, mstat)
         ea, eb = sum(x.get("ejections") or 0 for x, _ in pairs), sum(y.get("ejections") or 0 for _, y in pairs)
-        lines.append(f"| 誤追放（追放のうちクルー） | {ma * 100:.0f}%（追放 {ea}） | {mb * 100:.0f}%（追放 {eb}） | "
-                     f"{(ma - mb) * 100:+.1f} 点 | "
-                     + (f"{mci[0] * 100:+.1f}〜{mci[1] * 100:+.1f} 点" if mci else "-") + " | - |")
+        lines.append(f"| Mis-ejection rate | {ma * 100:.0f}%（ejections {ea}） | {mb * 100:.0f}%（ejections {eb}） | "
+                     f"{(ma - mb) * 100:+.1f} pt | "
+                     + (f"{mci[0] * 100:+.1f}〜{mci[1] * 100:+.1f} pt" if mci else "-") + " | - |")
     notes = []
     if info["dropped"]:
         notes.append(f"どちらかが使えない組 {info['dropped']} 組を外した")

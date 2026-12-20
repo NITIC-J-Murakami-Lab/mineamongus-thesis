@@ -114,7 +114,7 @@ cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-
 - 既定で、試合ごとに 8 人から 2 人をくじでインポスターにする。名前・色・スロットは変えない。起動時の `[Roles]` に配役と seed が出る。
 - `--role-seed 123` で同じ配役を再現できる。`--fixed-roles` で論文どおり（James と Olivia がインポスター）。
 - 本番の値：タスク `--mission-ticks 1200`（60 秒。公式は 1800）、キルの CT `--kill-cooldown 1800`（90 秒。公式は 3600）。
-  データパック・インポスターの personal message・タスクの指示・記録係の 4 か所に、game_timing がまとめて合わせる。
+  データパック・インポスターの personal message・タスクの指示・Recorder の 4 か所に、game_timing がまとめて合わせる。
 - `--max-ticks 40000`（約 33 分）を超えたら打ち切る。打ち切りが多いようなら、試合が長すぎるので設定を見直す。
 - 通報などを急いで確かめるだけのテストなら、`600` / `600` の短い値でもよい（インポスターが強くなりすぎるので、結果には使わない）。
 
@@ -183,7 +183,7 @@ cd /root/MineLand && python scripts/run_batch.py --name parity_A --condition par
 
 - 結果のない試合・切断。
 - `--meeting brain` なのに会議サーバーにつながらなかった試合と、会議の発言・投票が **1 回でも** Aria に戻った試合
-  （parity などの条件に、公式の会議が混ざるため）。挙手制・自由発言から決まった順番に戻っただけなら、発言は
+  （parity などの条件に、公式の会議が混ざるため）。Bid floor・Free floor から決まった順番に戻っただけなら、発言は
   会議サーバーが作るので除かない。
 - 除いた試合は、`batch.log` に「※ 集計から除く：…」と出て、表の下に「除いた試合：…」として並ぶ。
   除いた分は、同じ番号でやり直すか、番号を足して補う。
@@ -402,10 +402,10 @@ cd /root/MineLand && python -m mineland.aria.batch batch/eval_v0 batch/eval_v8 -
   `<名前>.human_bak` に控え、次の試合の始めに必ず元に戻す（`[Human] 前の試合の人間の名前…を…戻した` と出る）。
 - チームを 2 つ作る（人間：金色、ボット：色なし・名前タグなし）。中継に使っている dark_purple・dark_aqua・dark_green の
   色は使わない。ワールドは試合ごとに作り直されるので、チームやバーは次の試合に残らない。
-- 記録係は人間の目からは記録できないので、人間の `history.log` は空のまま。人間のキルは犯人が「不明」になることがある。
+- Recorder は人間の目からは記録できないので、人間の `history.log` は空のまま。人間のキルは犯人が「不明」になることがある。
 - ログ（チャット・記録）にはアカウント名が残る。人に渡すときは気をつける。
 
-## ⑩ 会議だけをもう一度回す（会議のデモ）
+## ⑩ 会議だけをもう一度回す（Meeting replay）
 
 実戦の試合のログから「会議 N が始まった瞬間」を作り直し、会議だけを回す（`brain/replay_meeting.py`）。
 プロンプトを直したとき、試合を丸ごと回さずに、同じ場面で会議がどう変わるかを比べるためのもの。
@@ -425,8 +425,8 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 - `--fake --free-time 5`：偽物のモデルで、API なしに流れだけ確かめる。
 - モデルは試合の `main.log` に残っているもの（`--model` で変えられる）。議論は本番と同じ 120 秒（`--free-time`）。
 
-結果は `brain/runs/replay/<試合>_m<会議>_<時刻>/` にできる。`summary.md` に、実際の会議とデモの会議の数字
-（発言の数・投票先の数・1 位の得票の割合・クルーの票がインポスターに入った数・追放された人）と、両方の発言・投票が並ぶ。
+結果は `brain/runs/replay/<試合>_m<会議>_<時刻>/` にできる。`summary.md` に、実際の会議（Actual）とリプレイ（Replay 1, 2, …）の数字
+（Speeches・Vote spread・Top vote share・Crew hits・Ejected など。用語は `docs/glossary.md`）と、両方の発言・投票が並ぶ。
 回ごとの記録は `rep<番号>/`（`transcript.md`・`replay.json`、会議サーバーが書いた `agents/`・`system/`）。
 
 ### プロンプトの版を比べる
@@ -440,15 +440,15 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 
 議論が 120 秒なので、1 回あたり 3〜4 分。3 つの版を 5 回ずつで 1 時間くらい。
 結果のフォルダの一番上の `compare.md` に、版ごとの数字が並ぶ
-（インポスター・クルーが追放された回数、追放なしの回数、1 位の得票の割合、クルーの票がインポスターに入った割合、
-疑いを言ったクルーの発言の数、一度も話さなかったクルーの人数など）。
+（Imposter ejected・Crew ejected・No ejection の回数、Top vote share、Crew hit rate、Accusations、Silent crew など。
+用語は `docs/glossary.md`）。
 版ごとのフォルダ（`now/`・`v1/`・`v2/`）の `summary.md` に、それぞれの発言と投票が並ぶ。
 発言は言葉で拾う粗い数え方で 3 つに分けて数える（どれも他の人の名前が入っている発言だけ。表の下に説明が出る）。
 発言の中身も読んで確かめる。
-- 疑い：「怪しい」「不自然」「食い違う」「合わない」など（「矛盾しない」のような打ち消しは除く）か、投票の宣言
-- 説明要求：「説明してください」「確認できますか」「教えてください」など
-- 投票の宣言：「X に投票する」「投票先は X」「投票意向は X」。宣言の相手がインポスターだったか（当たり）と、
-  議論で最初に宣言したのが誰で当たりだったかも数える
+- Accusation（疑い）：「怪しい」「不自然」「食い違う」「合わない」など（「矛盾しない」のような打ち消しは除く）か、Vote declaration
+- Inquiry（説明要求）：「説明してください」「確認できますか」「教えてください」など
+- Vote declaration（投票の宣言）：「X に投票する」「投票先は X」「投票意向は X」。宣言の相手がインポスターだったか（hit）と、
+  議論で最初に宣言したのが誰で hit だったか（First declaration）も数える
 
 数え方を直したときは、会議を回し直さずに、前の結果を数え直せる（API は使わない）。試合のフォルダは回したときと同じものを渡す。
 

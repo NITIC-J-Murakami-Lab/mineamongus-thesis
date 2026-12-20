@@ -1,4 +1,4 @@
-# recorder — 探索中の行動履歴を記録する
+# recorder — 探索中の Action log を記録する
 
 MineAmongUs の試合中に、各エージェントの行動と目撃を日本語の1行ずつにして、
 エージェントごとのフォルダ（`agents/<名前>/history.log`）に書いていく。
@@ -105,7 +105,7 @@ game16 の 3 試合と game13〜15 の記録で作り直すと、行は 33%、�
 サーバーの「(SERVER) X reported Y's body!」の文は、観測にほとんど届かない（届かないと会議開始のイベントに
 通報者が入らず、「会議1が始まった」としか書けない）。そこで `RecordingEnv` は、**通報した人の得点板 `reported_id`**
 （MineLand のデータパックが通報者にだけ被害者の番号を入れる。公式の `bot_manager.js` の説明ではこれが通報者の正解）の変化から
-通報者と被害者を読み、全員の記録係に知らせる。番号から名前へは、スクリプトがエージェントに渡した `player_id_map`
+通報者と被害者を読み、全員の Recorder に知らせる。番号から名前へは、スクリプトがエージェントに渡した `player_id_map`
 （8人分）を使う。
 
 - 会議の始まりより前に分かれば、会議開始の行に「（Steve が James の死体を通報）」と書き、通報者本人には「通報」の行も書く
@@ -307,7 +307,7 @@ python -m mineland.aria.llm_timing <ログ>/history
 | 死体を狙う点 | 立つ位置 + 1.5。死体の armor_stand は床より 1.5 下にあるので、床の表面すれすれへの線になり、壁の下の隙間などを抜けうる | 立つ位置 + 2.0（床の 0.5 上、体の高さ） |
 | raycast の例外 | 見える扱い | 見えない扱い |
 
-見えない理由を `sight`（`ok` / `fov` / `blocked` / `error` / `no_eye`）として足した。記録係は `track.jsonl` の
+見えない理由を `sight`（`ok` / `fov` / `blocked` / `error` / `no_eye`）として足した。Recorder は `track.jsonl` の
 `raw_corpses` に、死体の `in_sight` と `sight` を残す。テストは `tests/test_observation_utils.py`（node で偽物の bot と壁を使う）。
 公式の Lies We Can See とは見え方が変わるので、比べるときは注意する。元のファイルの md5 は `98e3c83edd8a640a96aa7b6f04c8695b`。
 切り替え：上の 3 点は ①（`--official-sight` で公式のまま。`--condition official` で公式）、4 点目の「近くの死体は向きを問わない」は
@@ -322,21 +322,21 @@ python -m mineland.aria.llm_timing <ログ>/history
 会議サーバーの `system/brain/meetings_master.md` は、試合の始めにサーバーにつながったときしか残らない。
 つながらなかったときは、試合の始めに `!!!` で囲んだ警告を出し、会議は Aria のまま行う。
 
-## 信頼度（`mineland/aria/trust_store.py`・`trust.py`）
+## Trust score（`mineland/aria/trust_store.py`・`trust.py`）
 
 各エージェントが、生きているほかの全員それぞれをどれくらい信頼しているかを 0〜100 の整数で残す
 （0 はインポスターだと確信、50 は分からない、100 はクルーだと確信）。会議サーバーの「疑い」（update_belief）はこれに置き換えた。
-インポスターにとっての信頼度は「その人が自分たちにとって安全か」で、相方は常に 100。
+インポスターにとっての Trust score は「その人が自分たちにとって安全か」で、相方は常に 100。
 
 | とき（`when`） | 誰が書くか |
 |---|---|
 | `start` | 試合のスクリプト（全員 50、インポスターの相方は 100） |
 | `explore` | 試合のスクリプト（`TrustTracker`）。本人の記録に「目撃・見失った・死体・死亡の知らせ・通報・投票の結果」などが増えたら、裏のスレッドで LLM に見直させる。ゲームは待たない。同じ人は `--trust-interval`（600 tick）に1回まで。会議の間とゴーストは見直さない |
-| `meeting_start` / `speak` / `vote` | 会議サーバー（`--meeting brain` のとき）。会議の始めに全員が一度見直し、発言と投票のツールでも信頼度を出し直す（出せていない人・範囲の外・理由のない変更はエラーで出し直し） |
+| `meeting_start` / `speak` / `vote` | 会議サーバー（`--meeting brain` のとき）。会議の始めに全員が一度見直し、発言と投票のツールでも Trust score を出し直す（出せていない人・範囲の外・理由のない変更はエラーで出し直し） |
 
-書く先：`agents/<名前>/trust.jsonl`（1回の更新ごとに1行）と `trust.txt`（今の信頼度と、変えたときの理由。1行1件。本人が読む）、
+書く先：`agents/<名前>/trust.jsonl`（1回の更新ごとに1行）と `trust.txt`（今の Trust score と、変えたときの理由。1行1件。本人が読む）、
 全員分を1本にした `system/trust.jsonl`（分析用）。理由は前の値から変えた相手だけに付く。
-探索中の信頼度を残さないときは `--no-trust`。`--meeting aria`（初めのまま）のときは、会議中の信頼度は残らない。
+探索中の Trust score を残さないときは `--no-trust`。`--meeting aria`（初めのまま）のときは、会議中の Trust score は残らない。
 
 ## 調査用スクリプト
 
@@ -473,7 +473,7 @@ official は公式のまま、fixed は ①、parity は ①＋②（本筋）�
 
 公式はインポスターを名前で決め打ちしている（毎試合 James と Olivia）。名前・色・立ち位置・スロットの順と役職が結び付くので、
 試合ごとに 8 人から 2 人をくじでインポスターにする。どの `--condition` でも同じに入る ④ 進め方・設定。
-役職が決め打ちされている 3 か所を同じくじで書き換える：スクリプトの `CHARACTERS`（記録係・会議サーバー・Aria はここから受け取る）、
+役職が決め打ちされている 3 か所を同じくじで書き換える：スクリプトの `CHARACTERS`（Recorder・会議サーバー・Aria はここから受け取る）、
 personal message（インポスター用は James.txt、クルー用は Steve.txt を型に名前・色・相棒・クルーの名前を差し替える。
 クルーのままの人は公式のファイルのまま）、データパックの assign.mcfunction の `tag <名前> add Imposter`。
 クルーのタスクは、`--crew-tasks` なしでも公式の 6 組をそのまま使い、インポスターになった人の組をクルーになった人へ回す。
@@ -526,7 +526,7 @@ Hallway と今いる部屋は入れない）と、その部屋を出てから何
 同じ値が4か所にあるので、`mineland/aria/game_timing.py` が1つの値から合わせる：
 データパック（`mineland/sim/server/amongus_2im/…/functions` の `missionN_end` 20 か所と `atk_cd` 3 か所。
 試合のたびに world にコピーされる元のほうを書き換え、初回だけ `*.orig` を残す）、インポスターの personal message、
-クルーのタスクの codegen の指示（「90 秒」）、記録係の `cooldown_ticks`。既定は公式の値なので、付けなければ論文どおり。
+クルーのタスクの codegen の指示（「90 秒」）、Recorder の `cooldown_ticks`。既定は公式の値なので、付けなければ論文どおり。
 amongus_2im は instance_id の違う試合でも共通なので、同時に違う値で回さないこと。
 
 ### kill_flow：尾行の後に探索へ変えない（`--official-kill-flow` で公式のまま）
@@ -549,7 +549,7 @@ CT が明けていて 3 ブロック以内に入ったら、止まって後ろ�
 CT が明けていないときも同じ距離でついて行く。結果には `shadow: true` と目撃者を残す（ログは `witness (Noah), shadowing`・
 `alone, closing in`）。`--no-shadow` で公式どおり JS を終え、次の kill は VLM の確認（後ろ → 前の画像）に任せる。見失ったら次は探索。
 JS の結果は `/tmp/aria_hunt/<名前>.json`、ログは `[Hunt] James -> Steve: killed` など。
-kill モジュールの記憶には `killable` 付きで残すので、記録係のキルの犯人の決め手にもなる。
+kill モジュールの記憶には `killable` 付きで残すので、Recorder のキルの犯人の決め手にもなる。
 
 ### キルの仕組みと、キルの後（kill_site、`--no-kill-escape` で外す）
 
