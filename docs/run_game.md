@@ -19,7 +19,7 @@ VM で、リポジトリのフォルダから実行する。
 cd ~/mineamongus-thesis && git pull && bash scripts/deploy.sh
 ```
 
-最後に `[mineamongus2] 78 個入った（<コミット>）` と出れば OK（`brain/prompts/`・`brain/prompts_try/` のファイルが増えると数も増える）。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
+最後に `[mineamongus2] 102 個入った（<コミット>）` と出れば OK（`brain/prompts/`・`brain/prompts_try/` のファイルが増えると数も増える）。1 つでも中身が違えば `違う: <ファイル>` と出て止まる。
 
 - `brain/core.py` と `brain/meeting_server.py` も入れ替わるので、会議サーバー（③）を立てているときは、Ctrl+C して立て直す。
 - 試合やバッチを回している最中には入れない（回している試合のファイルが途中で変わる）。終わってから入れる。
@@ -435,7 +435,7 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 今の文面（`now`）と試し版を同じ会議で 5 回ずつ回す。
 
 ```bash
-cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 --meeting 2 --repeat 5 --prompts now prompts_try/v1 prompts_try/v2
+cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 --meeting 2 --repeat 5 --prompts now prompts_try/v3 prompts_try/v4
 ```
 
 議論が 120 秒なので、1 回あたり 3〜4 分。3 つの版を 5 回ずつで 1 時間くらい。
