@@ -423,6 +423,8 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 - `--prompts <フォルダ>`：プロンプトのフォルダ（`brain/prompts/` の写しを直したもの）を差し替える。
   いくつか並べると（今の文面は `now`）、同じ会議を版ごとに交互に回して比べる（下の「プロンプトの版を比べる」）。
 - `--fake --free-time 5`：偽物のモデルで、API なしに流れだけ確かめる。
+- `--max-writers N`：同時に発言を作れる人数（省略すると会議サーバーの既定の 2。`0` で上限なし＝12/20 までの動き）。
+  試合のスクリプトでは `--meeting-writers`（既定 2）。上限がないと、作った発言の 6 割ほどが古くなって捨てられ、会議の API の費用の 4 割ほどがそこで消えていた。
 - モデルは試合の `main.log` に残っているもの（`--model` で変えられる）。議論は本番と同じ 120 秒（`--free-time`）。
 
 結果は `brain/runs/replay/<試合>_m<会議>_<時刻>/` にできる。`summary.md` に、実際の会議（Actual）とリプレイ（Replay 1, 2, …）の数字

@@ -289,7 +289,7 @@ def test_order_mode_speak_has_no_nominate(game):
 import threading  # noqa: E402
 import time  # noqa: E402
 
-from langchain_core.messages import AIMessage  # noqa: E402
+from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 
 
 def free_game(game, **opts):
@@ -394,6 +394,54 @@ def test_free_drops_speech_that_went_stale(game, monkeypatch):
     drop = next(x for x in free_recs(root) if x["act"] == "drop")
     assert "2 件の発言" in drop["reason"]
     assert [w for _, w in got].count("James") >= 1
+
+
+def _count_writers(monkeypatch, delay=0.3):
+    """発言のターンが同時にいくつ走ったかの最大を数える"""
+    orig = meeting_server.run_turn
+    state_ = {"now": 0, "max": 0}
+    lock = threading.Lock()
+
+    def counted(g, name, st, phase, head=None, commit=True):
+        with lock:
+            state_["now"] += 1
+            state_["max"] = max(state_["max"], state_["now"])
+        try:
+            time.sleep(delay)
+            return orig(g, name, st, phase, head=head, commit=commit)
+        finally:
+            with lock:
+                state_["now"] -= 1
+    monkeypatch.setattr(meeting_server, "run_turn", counted)
+    return state_
+
+
+def test_free_limits_writers_at_the_same_time(game, monkeypatch):
+    client, root = free_game(game, free_max_writers=2)
+    want(monkeypatch, lambda n: 9)
+    seen = _count_writers(monkeypatch)
+    r, got, _ = run_free(client, ALIVE)
+    assert seen["max"] == 2 and len(got) >= 2
+
+
+def test_free_without_writer_limit_lets_everyone_write(game, monkeypatch):
+    client, root = free_game(game, free_max_writers=0)
+    want(monkeypatch, lambda n: 9)
+    seen = _count_writers(monkeypatch)
+    run_free(client, ALIVE, polls=60)
+    assert seen["max"] == len(ALIVE)          # 以前の動き：話したい人が全員同時に作る
+
+
+def test_dropped_speech_is_not_kept_in_memory(game, monkeypatch):
+    """捨てた発言のターンは、本人の会話の記憶に残さない（言ったつもりにならない）。ターンの記録には残る"""
+    test_free_drops_speech_that_went_stale(game, monkeypatch)
+    _, root = game
+    g = meeting_server.GAMES["t1"]
+    speaks = sum(1 for x in free_recs(root) if x["who"] == "James" and x["act"] == "speak")
+    drops = sum(1 for x in free_recs(root) if x["who"] == "James" and x["act"] == "drop")
+    asked = [x for x in g.histories["James"] if isinstance(x, HumanMessage) and "今話すことにした" in str(x.content)]
+    assert drops >= 1 and len(asked) == speaks
+    assert len(turns(root, "James")) == speaks + drops
 
 
 def test_free_mode_prompt_and_no_nominate(game, monkeypatch):

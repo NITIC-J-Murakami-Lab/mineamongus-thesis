@@ -293,6 +293,9 @@ def parse_arguments():
                         help="自由発言（--floor free）：議論の時間（秒、試合の tick で数える）。過ぎたら投票へ")
     parser.add_argument("--meeting-cooldown", type=float, default=10.0,
                         help="自由発言（--floor free）：1 人が話したあと、次に話せるまでの時間（秒）")
+    parser.add_argument("--meeting-writers", type=int, default=2,
+                        help="自由発言（--floor free）：同時に発言を作れる人数（0 で上限なし。上限がないと、作った発言の"
+                             "多くが古くなって捨てられ、API の費用がかさむ）")
     parser.add_argument("--floor-max-total", type=int, default=16, help="挙手制：1回の会議の発言の数の上限")
     parser.add_argument("--floor-max-per-player", type=int, default=4, help="挙手制：1人が話せる回数の上限")
     parser.add_argument("--floor-quiet", type=float, default=2.0, help="挙手制：一番高い点数がこれ以下なら議論を終える")
@@ -1005,7 +1008,8 @@ if args.meeting == "brain" and not args.wander:
                  "floor": args.floor, "floor_max_total": args.floor_max_total,
                  "floor_max_per_player": args.floor_max_per_player, "floor_quiet": args.floor_quiet,
                  "floor_first_round": args.floor_first_round, "floor_last_call": args.floor_last_call,
-                 "free_time": args.meeting_time, "free_cooldown": args.meeting_cooldown},
+                 "free_time": args.meeting_time, "free_cooldown": args.meeting_cooldown,
+                 "free_max_writers": args.meeting_writers},
     )
 if args.meeting == "brain" and brain_bridge is None and not args.wander:
     print(f"\n{'!'*60}\n  会議サーバー（{args.brain_url}）につながらなかった。この試合の会議は Aria のまま行う\n"
@@ -1025,7 +1029,7 @@ if args.floor == "free" and brain_bridge is not None:
         print("[Floor] 自由発言は --no-parallel のときだけ使える（--parallel では公式の会議のまま）")
     else:
         print(f"[Floor] 自由発言：議論 {args.meeting_time:g} 秒、話したあと {args.meeting_cooldown:g} 秒は話せない。"
-              "全員が言うことがなくなったら早めに投票へ")
+              f"同時に発言を作れるのは {args.meeting_writers or '何'} 人まで。全員が言うことがなくなったら早めに投票へ")
 
 # ── 行動の JS が 30 秒で打ち切られるときのログ（mineland/aria/js_watch.py）。ほかの包みを全部付けた後に付ける ──
 if not args.wander:

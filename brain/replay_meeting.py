@@ -290,6 +290,7 @@ def run_once(log: GameLog, no: int, out: Path, model: dict, options: dict, poll:
         say(f"  ── 結果：{result.result_text()}（{why}）")
         speeches = [(c["speaker"], c["message"]) for c in chat]
         rec = {"game": str(log.game_dir), "meeting": no, "roles": log.roles, "run_id": run_id, "model": model, "options": options,
+               "game_options": ms.GAMES[run_id].opts.model_dump(mode="json") if run_id in ms.GAMES else None,
                "prompts": json.loads((out / "system" / "brain" / "prompts.json").read_text(encoding="utf-8")),
                "situation": sit, "end_reason": reason, "elapsed_sec": round(time.time() - t0, 1),
                "speeches": speeches, "votes": votes, "ejected": ejected, "ejected_role": role,
@@ -583,6 +584,8 @@ def main(argv=None) -> int:
     ap.add_argument("--temperature", type=float, default=None)
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--free-time", type=float, default=120.0, help="議論の時間（秒。本番は 120）")
+    ap.add_argument("--max-writers", type=int, default=None,
+                    help="同時に発言を作れる人数（省略すると会議サーバーの既定。0 で上限なし＝以前の動き）")
     ap.add_argument("--fake", action="store_true", help="偽物のモデルで回す（API なし。流れの確認用）")
     ap.add_argument("--env-file", default=None, help="API キーを読む .env（省略すると ../scripts/.env）")
     ap.add_argument("--out", default=None, help="出力のフォルダ（省略すると brain/runs/replay/）")
@@ -613,6 +616,8 @@ def main(argv=None) -> int:
         if no not in log.meetings:
             raise SystemExit(f"会議{no} はない（この試合の会議：{', '.join(map(str, log.meetings))}）")
     options = {"floor": "free", "free_time": a.free_time}
+    if a.max_writers is not None:
+        options["free_max_writers"] = a.max_writers
     notes = {}
     for label, d in variants:
         prompt_render.set_prompts_dir(d)

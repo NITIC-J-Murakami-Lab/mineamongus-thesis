@@ -25,6 +25,7 @@
                           できあがった発言を返し、議論が終わったら done（時間切れ free_time 秒、または全員が
                           最新の発言を見て「今は言うことがない」と決めた）。話したあと free_cooldown 秒は話せない。
                           作っている間にほかの人の発言が free_stale 件以上来たら、その発言は捨てて、もう一度考える。
+                          同時に発言を作れるのは free_max_writers 人まで。捨てた発言のターンは、本人の会話の記憶にも残さない。
                           時間は試合の tick で数える。判断の記録は system/brain/free.jsonl
     POST /meeting/result  投票の結果などを会議の記録に書き足す
     POST /coach           数試合ぶんの記録（要約の文章）を読ませて、tips_dir の tips を書き直し、新しい版として保存する
@@ -117,6 +118,8 @@ class GameOptions(BaseModel):
     free_cooldown: float = 10.0    # 話したあと、次に話せるまでの時間（秒）
     free_threshold: float = 5.0    # 話したい度がこれ以上なら話す（0〜10）
     free_stale: int = 2            # 発言を作っている間にほかの人の発言がこの数以上来たら、その発言は捨てる（0 で捨てない）
+    free_max_writers: int = 2      # 同時に発言を作れる人数（0 で上限なし＝以前の動き）。上限の間は新しく話したい度を聞かない。
+                                   # 何人も同時に作ると、ほとんどが古くなって捨てられ、API の費用の 4 割ほどがそこで消えていたため
     free_quiet_end: bool = True    # 全員が最新の発言を見て「今は言うことがない」と決めたら、時間の前でも投票へ
     # 信頼度（mineland/aria/trust_store.py）。false なら以前の update_belief（疑い 0.0〜1.0）を使う
     trust: bool = True
@@ -836,6 +839,7 @@ class FreeFloor:
     alive: list
     agents: dict = field(default_factory=dict)     # 名前 → FreeAgent
     outbox: list = field(default_factory=list)     # (話した人, 発言)。試合側がまだ受け取っていない
+    writers: int = 0             # いま発言を作っている人数（free_max_writers と比べる）
     done: bool = False
     reason: str = ""
     ready: bool = False          # 会議の始めの信頼度を聞き終えた
@@ -855,6 +859,7 @@ def free_worker(g: Game, m: Meeting, ff: FreeFloor, name: str, st: MeetingState)
     """1人分：話したい度を聞き、高ければ発言を作る。作っている間に話が進みすぎたら、その発言は捨てる"""
     a = ff.agents[name]
     t0 = time.time()
+    writing = False
     try:
         with g.lock:
             seen = _others(m, name)
@@ -873,8 +878,21 @@ def free_worker(g: Game, m: Meeting, ff: FreeFloor, name: str, st: MeetingState)
                              sec=round(time.time() - t0, 2)))
             print(f"[会議{m.no}] {name}：黙る（話したい度 {want}）", flush=True)
             return
+        with ff.lock:
+            limit = g.opts.free_max_writers
+            if limit and ff.writers >= limit:
+                # 同時に話したい人が重なった（a.seen は変えないので、枠が空いたらもう一度話したい度を聞く）
+                waiting = True
+            else:
+                waiting, writing = False, True
+                ff.writers += 1
+        if waiting:
+            free_log(g, dict(meeting=m.no, tick=ff.tick, who=name, act="wait", want=want, reason=why,
+                             sec=round(time.time() - t0, 2)))
+            return
         head = (f"会議{m.no}。自由に話せる議論の途中で、あなた（{name}）は今話すことにした"
                 f"（理由：{why}）。発言して。")
+        memory = snapshot_memory(g, name, m.no)
         r = run_turn(g, name, st.model_copy(update={"agent": name, "tick": ff.tick, "chat": []}), "speak", head=head,
                      commit=False)
         text = cap_speech(r["speech"]) if r["speech"] else ""
@@ -883,6 +901,9 @@ def free_worker(g: Game, m: Meeting, ff: FreeFloor, name: str, st: MeetingState)
         stale = g.opts.free_stale > 0 and moved >= g.opts.free_stale
         if not text or stale or ff.done:
             why_drop = "発言なし" if not text else ("時間切れ" if ff.done else f"作っている間に {moved} 件の発言があった")
+            if text:
+                # 誰にも聞こえていない発言を、本人が「言った」と思い込まないように、このターンを記憶から外す
+                restore_memory(g, name, m.no, memory)
             with ff.lock:
                 if not text:
                     a.seen, a.passed = seen, True
@@ -907,6 +928,32 @@ def free_worker(g: Game, m: Meeting, ff: FreeFloor, name: str, st: MeetingState)
     finally:
         with ff.lock:
             a.busy = False
+            if writing:
+                ff.writers -= 1
+
+
+def snapshot_memory(g: Game, name: str, meeting_no: int) -> tuple:
+    """ターンの前の、本人の会話の記憶・ファイルを読んだ記録・最後に見た発言の数"""
+    with g.lock:
+        hist = g.histories.get(name)
+        return (list(hist) if hist is not None else None, dict(g.read_cache.get(name, {})),
+                g.last_seen.get((name, meeting_no)))
+
+
+def restore_memory(g: Game, name: str, meeting_no: int, snap: tuple) -> None:
+    """snapshot_memory の状態に戻す（捨てた発言のターンをなかったことにする。ターンの記録 system/brain/<名前>.jsonl には残る）。
+    ファイルを読んだ記録も戻すのは、記憶から消えた中身を「前と同じ」と返さないため"""
+    hist, cache, seen = snap
+    with g.lock:
+        if hist is None:
+            g.histories.pop(name, None)
+        else:
+            g.histories[name] = hist
+        g.read_cache[name] = cache
+        if seen is None:
+            g.last_seen.pop((name, meeting_no), None)
+        else:
+            g.last_seen[(name, meeting_no)] = seen
 
 
 def prewarm_prompts(g: Game, st: MeetingState, alive: list[str]) -> None:
@@ -961,7 +1008,8 @@ def free(st: MeetingState) -> FreeResponse:
                 and any(ff.agents[p].passed for p in ff.alive)):
             ff.done, ff.reason = True, "全員が今は言うことがないと決めた"
         start = []
-        if not ff.done and ff.ready:
+        full = bool(g.opts.free_max_writers) and ff.writers >= g.opts.free_max_writers
+        if not ff.done and ff.ready and not full:
             for p in ff.alive:
                 a = ff.agents[p]
                 cool = a.last_post is not None and ff.tick - a.last_post < ff.cooldown
