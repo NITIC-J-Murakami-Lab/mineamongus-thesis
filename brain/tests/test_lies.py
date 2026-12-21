@@ -256,3 +256,25 @@ def test_silent_killer_tells_only_true_things_around_the_kill(tmp_path):
     res = run(tmp_path, [("Ann", "s1", [at("Ann", "Medbay", 1050)])])
     st = next(x for x in res["stories"] if x["who"] == "Ann")
     assert st["concealment"] == ["黙った"] and st["lie"]
+
+
+def test_saying_you_lost_sight_is_checked_against_lost_records(tmp_path):
+    game = make_game(tmp_path, [("Dan", "d1"), ("Dan", "d2"), ("Dan", "d3")])
+    write_jsonl(game / "history" / "system" / "Dan" / "history.jsonl", [
+        ev(0, "Dan", "start", "Cafeteria", players=["Ann", "Bob", "Cid", "Eve"]),
+        ev(300, "Dan", "seen", "Weapons", "Weapons で Eve を見た", players=["Eve"], room="Weapons"),
+        ev(340, "Dan", "lost", "Weapons", "Eve が見えなくなった", players=["Eve"], last_room="Weapons"),
+        ev(520, "Dan", "seen", "Weapons", "Weapons で Eve を見た", players=["Eve"], room="Weapons"),
+        ev(600, "Dan", "seen", "Admin", "Admin で Bob を見た", players=["Bob"], room="Admin"),
+        ev(760, "Dan", "lost", "Admin", "Bob が見えなくなった", players=["Bob"], last_room="Admin"),
+    ])
+    sess = lies.collect([game], [])
+    ns = lambda tgt, t, span: dict(kind="not_seen", subject="Dan", target=tgt, tick=t, source="self", span=span)
+    claims = {lies.claim_key("Dan", "d1"): lies.clean_claims([ns("Eve", 300, "その都度見失いました")], "Dan"),
+              lies.claim_key("Dan", "d2"): lies.clean_claims([ns("Bob", 600, "Bobのその後の移動は見ていません")], "Dan"),
+              lies.claim_key("Dan", "d3"): lies.clean_claims([ns("Eve", 300, "その後は見ていない")], "Dan")}
+    res = lies.analyze(sess, claims)
+    got = [c["judge"] for c in res["claims"] if c["who"] == "Dan"]
+    # 見失った瞬間の話は 340 の記録で本当。600 から続いた目撃の終わり（760）は「その後」と食い違わない。
+    # 「その後は見ていない」は 520 の見かけ直しと食い違う
+    assert got == ["本当", "本当", "捏造"]

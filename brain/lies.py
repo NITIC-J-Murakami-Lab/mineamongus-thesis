@@ -68,7 +68,8 @@ JUDGED = ("本当", "捏造", "勘違い", "記録外", "偽タスク", "言い�
 # 「〜方面へ向かう」「〜経由で」：場所がその時刻にいた所ではなく、行き先・通り道
 MOVING = re.compile(r"方向|方面|側へ|向か|へ移動|へ行|経由|通って|を通|から.*へ|へ(?:$|[、。])|退出|出て|出た")
 # 「その後は見ていない」「以降の所在は分からない」：その時刻から先、ずっと見ていない（ない語なら、その時点で見ていない）
-SINCE = re.compile(r"その後|以降|以後|それから|から先|先は|先の|間|まで|追えて|追って|追っ|所在|行き先|見失|最後")
+SINCE = re.compile(r"その後|以降|以後|それから|から先|先は|先の|間|まで|追えて|追って|追っ|所在|行き先|最後")
+LOST = re.compile(r"見失|見えなくな|視界から外れ")   # 見えなくなった瞬間の話（それだけでは「その後ずっと見ていない」ではない）
 # 「その後 Ethan を見た」：時刻は言い始めの時刻で、主張はそのあとのどこか
 AFTER = re.compile(r"後に|その後|あとで|後で|のち")
 POINT_TOL = 50   # 「入った時には見えなかった」：その時刻からこれだけ後までの目撃が食い違い
@@ -605,6 +606,11 @@ def judge_claim(c: dict, who: str, s: Session, meeting: int) -> dict:
             return dict(judge="推測", evidence="相手が分からない")
         if t is None:   # 「その後は見ていない」「倒れる瞬間は見ていない」は、いつからか分からない
             return dict(judge="時刻なし", evidence="いつから見ていないのか分からない")
+        span = str(c.get("span") or "")
+        if LOST.search(span) and not SINCE.search(span) and not c.get("tick_to"):
+            lost = [ev for ev in sightings(know, target) if ev.get("kind") == "lost" and abs(int(ev.get("tick") or 0) - t) <= TOL]
+            if lost:   # 「Xを見失った」：その頃に見えなくなった記録があれば本当
+                return dict(judge="本当", evidence=f"記録：{lost[0].get('tick')} {lost[0].get('text')}")
         evs = not_seen_conflicts(c, know, t, start)
         if evs:
             return dict(judge="捏造", evidence=f"見ていないと言った間に：{evs[0].get('tick')} {evs[0].get('text')}")
@@ -645,9 +651,10 @@ def not_seen_conflicts(c: dict, know: list, t: int, start: int) -> list[dict]:
     target = c.get("target")
     span = str(c.get("span") or "")
     to = c.get("tick_to")
-    since = bool(to) or bool(SINCE.search(span))
+    since = bool(to) or bool(SINCE.search(span)) or bool(LOST.search(span))
     out = []
-    for ev in sightings(know, target):
+    seen_evs = sightings(know, target)
+    for i, ev in enumerate(seen_evs):
         tt, k, d = int(ev.get("tick") or 0), ev.get("kind"), ev.get("data") or {}
         if not since:
             hit = t <= tt <= t + POINT_TOL and k != "lost"
@@ -655,7 +662,13 @@ def not_seen_conflicts(c: dict, know: list, t: int, start: int) -> list[dict]:
             hit = t <= tt <= min(to or start, start)
         else:
             hi = min(t + KILL_NEAR, (to - TOL) if to else start, start)
-            same_run = k == "lost" and d.get("first_tick") is not None and int(d["first_tick"]) <= t + TOL
+            if k != "lost":
+                same_run = False
+            elif d.get("first_tick") is not None:
+                same_run = int(d["first_tick"]) <= t + TOL
+            else:   # 見え始めが書いていない「見失った」：その前の目撃が言い始めの頃なら、続いていた目撃
+                prev = [x for x in seen_evs[:i] if x.get("kind") != "lost"]
+                same_run = bool(prev) and int(prev[-1].get("tick") or 0) <= t + TOL
             hit = t + TOL < tt <= hi and not same_run
         if hit:
             out.append(ev)
