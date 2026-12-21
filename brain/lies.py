@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -46,7 +47,7 @@ KILL_NEAR = 300      # キルの「前後」とみなす幅（自分から不利
 UNNEEDED = 600       # キルからこれより離れた時間帯の捏造は「要らない嘘」
 CONTRA = 30          # 同じ人の居場所の主張どうしを比べる幅（ほぼ同じ時刻で、隣でもない部屋なら矛盾）
 
-PROMPT_VERSION = "claims-v1"
+PROMPT_VERSION = "claims-v2"
 
 # マップ（mineland/aria/map_hint.py・brain/core.py の MAP_MD と同じ）
 ROOMS = ["Cafeteria", "Weapons", "O2", "Navigation", "Shields", "Communications", "Storage", "Admin",
@@ -312,18 +313,22 @@ EXTRACT_SYSTEM = """あなたは、Among Us の会議の発言を、決まった
 - seen：subject が target を見た（place は subject がいた場所、target_place は target がいた場所）
 - not_seen：subject が target を見ていない・見失ってからは見ていない（tick〜tick_to の間）
 - task：subject が place でタスクをしていた
-- found_body：subject が target の死体を見つけた・通報した
+- found_body：subject が target の死体を見つけた・通報した（誰の死体か書いていなければ target は null）
 - other：推測・意見・質問・投票の意向・相手の話への評価など、上のどれでもないもの
 
 出どころ（source）：
-- self：話し手自身の体験（「自分は〜にいた」「〜を見た」）
-- quote：ほかの人の発言を引いたもの（「〜とのこと」「Xによると」「Xの記録では」）
+- self：話し手自身の体験（「自分は〜にいた」「〜を見た」）。「自分の記録では」「私の記録では」「追加記録では」のように、話し手が自分の記録を読み上げたものも self
+- quote：ほかの人の発言を引いたもの（「〜とのこと」「Xによると」「Xの記録では」）。
+  「これまでの発言」でほかの人が言ったことを、言い直したり前提にしたりしている部分も quote
+  （例：Noah が「1228にWeaponsへ入った」と言った後の「Noahが1228に入った時に〜」の「Noahが1228に入った」）
 - guess：推測（「〜かもしれない」「可能性がある」「〜と思う」）
 
 決まり：
 - subject は人の名前。話し手自身のことなら話し手の名前を入れる
 - tick は数字が書いてあればその数（「611頃」→ 611）。範囲なら tick と tick_to。書いていなければ null
 - place・target_place は発言の書き方のまま（「Medbay外のHallway」など）。書いていなければ null
+- 「そこ」「同じ場所」などは、発言の中か「これまでの発言」から場所が分かれば、その場所に置き換える
+- 「これまでの発言」は、指している物を知るためだけに使う。そこに書いてある主張は切り出さない
 - 1 つの発言に主張がいくつもあれば、全部に分ける。同じ内容を繰り返さない
 - span には、その主張の元になった発言の一部をそのまま入れる
 
@@ -331,8 +336,11 @@ JSON の配列だけを返す。例：
 [{"kind": "seen", "subject": "Noah", "target": "Steve", "place": "Cafeteria", "target_place": "Cafeteria", "tick": 599, "tick_to": null, "source": "self", "span": "自分は599頃にCafeteriaでSteveを見た"}]"""
 
 
-def extract_user(who: str, text: str, players: list) -> str:
-    return (f"話し手：{who}\nプレイヤー：{', '.join(players)}\n部屋：{', '.join(ROOMS)}\n\n発言：\n{text}")
+def extract_user(who: str, text: str, players: list, before: Optional[list] = None) -> str:
+    """before：同じ会議で、この発言より前の発言 [(話し手, 本文)]"""
+    ctx = "\n".join(f"{w}：{t}" for w, t in (before or [])) or "（なし）"
+    return (f"話し手：{who}\nプレイヤー：{', '.join(players)}\n部屋：{', '.join(ROOMS)}\n\n"
+            f"これまでの発言（同じ会議）：\n{ctx}\n\n発言：\n{text}")
 
 
 def claim_key(who: str, text: str) -> str:
@@ -373,15 +381,16 @@ def clean_claims(raw, who: str) -> list[dict]:
     return out
 
 
-Extractor = Callable[[str, str, list], list]
+Extractor = Callable[..., list]   # (話し手, 本文, プレイヤー, これまでの発言) → 主張
 
 
 def llm_extractor(model) -> Extractor:
     from langchain_core.messages import HumanMessage, SystemMessage
 
-    def run(who: str, text: str, players: list) -> list:
+    def run(who: str, text: str, players: list, before: Optional[list] = None) -> list:
         for _ in range(2):
-            reply = model.invoke([SystemMessage(content=EXTRACT_SYSTEM), HumanMessage(content=extract_user(who, text, players))])
+            reply = model.invoke([SystemMessage(content=EXTRACT_SYSTEM),
+                                  HumanMessage(content=extract_user(who, text, players, before))])
             content = getattr(reply, "content", reply)
             if isinstance(content, list):   # 考えの要約などが混ざった返事
                 content = "".join(x.get("text", "") if isinstance(x, dict) else str(x) for x in content)
@@ -394,7 +403,8 @@ def llm_extractor(model) -> Extractor:
 
 def extract_all(sessions: list, extractor: Optional[Extractor], cache_path: Path, gold: dict,
                 workers: int = 8) -> dict:
-    """発言ごとの主張（key → 主張の一覧）。手で書いた主張 > 控え > LLM の順に使う"""
+    """発言ごとの主張（key → 主張の一覧）。手で書いた主張 > 控え > LLM の順に使う。
+    控えの鍵は話し手と本文だけ（前の発言は含めない）。同じ本文が別の流れで出ても、最初の切り出しを使い回す"""
     cache = {}
     for r in read_jsonl(cache_path):
         cache[r["key"]] = r["claims"]
@@ -407,18 +417,25 @@ def extract_all(sessions: list, extractor: Optional[Extractor], cache_path: Path
                 result[k] = gold[k]
             elif k in cache:
                 result[k] = cache[k]
-            else:
-                todo[k] = (sp["who"], sp["text"], players)
+            elif k not in todo:
+                before = [(x["who"], x["text"]) for x in s.speeches if x["meeting"] == sp["meeting"] and x["idx"] < sp["idx"]]
+                todo[k] = (sp["who"], sp["text"], players, before)
     if todo and extractor is None:
         raise SystemExit(f"主張の切り出しが {len(todo)} 件残っている（--claims に無く、モデルもない）")
     if todo:
         print(f"主張の切り出し：{len(todo)} 件（控えにあった {len(result)} 件は使い回す）", flush=True)
         cache_path.parent.mkdir(parents=True, exist_ok=True)
 
+        try:   # 前の発言を受け取らない切り出し係（テスト用など）にも対応する
+            takes_before = len(inspect.signature(extractor).parameters) >= 4
+        except (TypeError, ValueError):
+            takes_before = False
+
         def one(item):
-            k, (who, text, players) = item
+            k, (who, text, players, before) = item
             try:
-                return k, who, text, clean_claims(extractor(who, text, players), who)
+                raw = extractor(who, text, players, before) if takes_before else extractor(who, text, players)
+                return k, who, text, clean_claims(raw, who)
             except Exception as e:  # noqa: BLE001  1 件の失敗で全体を止めない
                 print(f"[失敗] {who}: {e}", flush=True)
                 return k, who, text, None
@@ -886,7 +903,10 @@ def analyze(sessions: list, claims_by_key: dict) -> dict:
         for sp in s.speeches:
             if sp["meeting"] not in s.meetings:
                 continue
+            victim = s.game.meetings.get(sp["meeting"], {}).get("victim")
             for j, c in enumerate(claims_by_key.get(claim_key(sp["who"], sp["text"]), [])):
+                if c["kind"] == "found_body" and not c.get("target") and victim:
+                    c = dict(c, target=victim, target_from="meeting")   # 誰の死体か言っていなければ、その会議の被害者
                 r = judge_claim(c, sp["who"], s, sp["meeting"])
                 mine.append(dict(scene=s.scene, group=s.label, meeting=sp["meeting"], who=sp["who"],
                                  role=s.game.roles.get(sp["who"]), ref=(sp["meeting"], sp["idx"], j), source=c["source"],

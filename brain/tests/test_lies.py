@@ -115,6 +115,28 @@ def test_killer_saying_found_body_is_rewording_and_skipping_the_kill_is_concealm
     assert st["lie"] and st["clean"]
 
 
+def test_found_body_without_a_name_uses_the_meeting_victim(tmp_path):
+    res = run(tmp_path, [
+        ("Ann", "s1", [dict(kind="found_body", subject="Ann", target=None, place="Medbay", source="self")]),
+    ])
+    c = next(x for x in res["claims"] if x["who"] == "Ann")
+    assert (c["claim"]["target"], c["claim"]["target_from"], c["judge"]) == ("Cid", "meeting", "言い換え")
+    assert "言い換え" in next(x for x in res["stories"] if x["who"] == "Ann")["concealment"]
+
+
+def test_extractor_gets_earlier_speeches_of_the_same_meeting(tmp_path):
+    game = make_game(tmp_path, [("Dan", "d1"), ("Ann", "s1")])
+    seen_before = {}
+
+    def fake(who, text, players, before):
+        seen_before[who] = before
+        return []
+    lies.main([str(game), "--out", str(tmp_path / "out")], extractor=fake)
+    assert seen_before == {"Dan": [], "Ann": [("Dan", "d1")]}
+    prompt = lies.extract_user("Ann", "s1", ["Ann"], [("Dan", "d1")])
+    assert "Dan：d1" in prompt and prompt.endswith("発言：\ns1")
+
+
 def test_denying_a_sighting_after_the_kill_is_fabrication(tmp_path):
     res = run(tmp_path, [
         ("Ann", "s1", [seen("Ann", "Cid", "Cafeteria", 900),
