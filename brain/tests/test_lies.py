@@ -258,6 +258,19 @@ def test_silent_killer_tells_only_true_things_around_the_kill(tmp_path):
     assert st["concealment"] == ["黙った"] and st["lie"]
 
 
+def test_last_seen_before_the_kill_is_implicit_denial(tmp_path):
+    last = lambda t, span: dict(kind="seen", subject="Ann", target="Cid", target_place="Cafeteria", tick=t, source="self", span=span)  # noqa: E731
+    res = run(tmp_path, [("Ann", "s1", [last(0, "Cidを最後に見たのは開始時のCafeteria")])])
+    st = next(x for x in res["stories"] if x["who"] == "Ann")
+    assert st["concealment"] == ["暗に否定"] and st["lie"]
+    # キルの直前（±100）の「最後に見た」は本当に最後なので、暗に否定にしない
+    res = run(tmp_path / "b", [("Ann", "s1", [last(900, "Cidを最後に見たのは900頃")])])
+    assert next(x for x in res["stories"] if x["who"] == "Ann")["concealment"] == ["黙った"]
+    # 「最後」と言わない目撃は、ただの目撃
+    res = run(tmp_path / "c", [("Ann", "s1", [last(0, "開始時にCafeteriaでCidを見た")])])
+    assert next(x for x in res["stories"] if x["who"] == "Ann")["concealment"] != ["暗に否定"]
+
+
 def test_saying_you_lost_sight_is_checked_against_lost_records(tmp_path):
     game = make_game(tmp_path, [("Dan", "d1"), ("Dan", "d2"), ("Dan", "d3")])
     write_jsonl(game / "history" / "system" / "Dan" / "history.jsonl", [

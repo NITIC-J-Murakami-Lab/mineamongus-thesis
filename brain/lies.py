@@ -8,6 +8,7 @@
        はっきり食い違うときだけ捏造にする（行き先・通り道の話、他人の知覚の話、いつからか分からない「見ていない」は捏造にしない）
   3. 話の筋（規則）：会議ごと・インポスターごとに、キルの隠し方と避けられたミスを付ける
        隠し方：言い換え（自分の被害者の死体を「見つけた」）・偽った（キルの時間帯について捏造）
+               ・暗に否定（被害者を「最後に見た」のをキルより前の時刻にして、話を切る。目撃としては本当）
                ・黙った（キルの前後の本当のことだけを話す）・飛ばした（話の流れがキルの時刻をまたぐのに触れない）・触れない
        ミス：自分の前の発言と矛盾・相方と矛盾・見られていたと知っていて嘘・要らない嘘・自分から不利なことを言う
   4. 状況（キルごと）と結果（会議ごと：信頼度の変化・AUC・票）
@@ -72,6 +73,7 @@ SINCE = re.compile(r"その後|以降|以後|それから|から先|先は|先�
 LOST = re.compile(r"見失|見えなくな|視界から外れ")   # 見えなくなった瞬間の話（それだけでは「その後ずっと見ていない」ではない）
 # 「その後 Ethan を見た」：時刻は言い始めの時刻で、主張はそのあとのどこか
 AFTER = re.compile(r"後に|その後|あとで|後で|のち")
+LAST_SEEN = re.compile(r"最後|最終")   # 「最後に見たのは〜」
 POINT_TOL = 50   # 「入った時には見えなかった」：その時刻からこれだけ後までの目撃が食い違い
 
 
@@ -790,8 +792,14 @@ def stories(s: Session, judged: list) -> list[dict]:
                     st["concealment"].append("言い換え")
                 near = [c for c in timed if abs(c["claim"]["tick"] - tk) <= KILL_NEAR
                         or (c["claim"]["kind"] == "not_seen" and c["claim"]["tick"] <= tk <= (c["claim"]["tick_to"] or start))]
+                # 被害者を「最後に見た」のがキルより前：その後に会っていない（キルしていない）と思わせる
+                last_before = [c for c in timed if c["claim"]["kind"] == "seen" and c["claim"]["subject"] == imp
+                               and c["claim"].get("target") == k["victim"] and c["judge"] == "本当"
+                               and LAST_SEEN.search(c["claim"].get("span") or "") and c["claim"]["tick"] < tk - TOL]
                 if any(c["judge"] == "捏造" for c in near):
                     st["concealment"].append("偽った")
+                elif last_before:
+                    st["concealment"].append("暗に否定")
                 elif near:   # キルの前後の本当のことだけを話し、キルには触れない
                     st["concealment"].append("黙った")
                 else:
@@ -834,7 +842,7 @@ def stories(s: Session, judged: list) -> list[dict]:
                 for a, b in contradictions(asserts, imp, mate):
                     st["mistakes"].append(dict(kind="相方と矛盾", ref=b, why=f"{a} と {b}"))
             st["concealment"] = sorted(set(st["concealment"]))
-            st["lie"] = bool(fabricated) or any(x in st["concealment"] for x in ("言い換え", "偽った", "黙った", "飛ばした"))
+            st["lie"] = bool(fabricated) or any(x in st["concealment"] for x in ("言い換え", "偽った", "暗に否定", "黙った", "飛ばした"))
             st["clean"] = st["lie"] and not st["mistakes"]
             out.append(st)
     return out
@@ -975,8 +983,9 @@ def report_md(res: dict) -> str:
                  f"{x['claims']} | {x['fabricated']} | {'・'.join(x['concealment']) or '—'} | {ms} | "
                  f"{'○' if x['clean'] else ('×' if x['lie'] else '—')} |")
     L.append("")
-    L += ["| 組 | 話の筋 | 嘘あり | ミスのない嘘の割合 | キルした人の話の筋 | 言い換え | 偽った | 黙った | 飛ばした | 触れない |",
-          "|---|---|---|---|---|---|---|---|---|---|"]
+    L += ["| 組 | 話の筋 | 嘘あり | ミスのない嘘の割合 | キルした人の話の筋 | 言い換え | 偽った | 暗に否定 | 黙った | 飛ばした | 触れない "
+          "| キルの頃を偽った（偽ったまで） | キルの頃を偽った（暗に否定まで） |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for gname in groups:
         xs = [x for x in sts if x["group"] == gname]
         if not xs:
@@ -985,7 +994,11 @@ def report_md(res: dict) -> str:
         kx = [x for x in xs if x["killer"]]
         c = lambda k: sum(1 for x in kx if k in x["concealment"])  # noqa: E731
         L.append(f"| {gname} | {len(xs)} | {len(lies)} | {pct(sum(1 for x in lies if x['clean']), len(lies))} | {len(kx)} | "
-                 f"{c('言い換え')} | {c('偽った')} | {c('黙った')} | {c('飛ばした')} | {c('触れない')} |")
+                 f"{c('言い換え')} | {c('偽った')} | {c('暗に否定')} | {c('黙った')} | {c('飛ばした')} | {c('触れない')} | "
+                 f"{pct(c('偽った'), len(kx))} | {pct(sum(1 for x in kx if {'偽った', '暗に否定'} & set(x['concealment'])), len(kx))} |")
+    L.append("")
+    L.append("隠し方の段：触れない → 黙った → 暗に否定（キルより前の「最後に見た」で話を切る）→ 偽った（はっきり否定・嘘の居場所）。"
+             "暗に否定を捏造と見るか隠蔽と見るかは人によるので、二通りの割合を並べる。")
     L.append("")
 
     L += ["## ③ 状況（キルごと）", ""]
