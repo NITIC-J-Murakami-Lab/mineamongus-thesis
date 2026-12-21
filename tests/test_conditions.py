@@ -25,7 +25,7 @@ def groups_on(rows):
 
 
 @pytest.mark.parametrize("cond,want", [
-    ("official", (0, 0, 0)), ("fixed", (6, 0, 0)), ("parity", (6, 7, 0)), ("full", (6, 7, 6))])
+    ("official", (0, 0, 0)), ("fixed", (6, 0, 0)), ("parity", (6, 8, 0)), ("full", (6, 8, 5))])
 def test_each_condition_turns_on_its_groups(cond, want):
     a = fresh()
     rows = cd.apply(a, cond, [])
@@ -37,7 +37,7 @@ def test_each_condition_turns_on_its_groups(cond, want):
 def test_parity_values():
     a = fresh()
     cd.apply(a, "parity", [])
-    assert a.human_view is True and a.kill_style == "vlm" and a.kill_escape is False and a.no_follow_watch is True
+    assert a.human_view is True and a.kill_style == "hunt" and a.no_shadow is True and a.kill_escape is False and a.no_follow_watch is True
     assert a.official_report is False and a.no_glance is False and a.official_progress is False and a.no_map_hint is False and a.no_room_memory is False
 
 

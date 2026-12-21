@@ -64,9 +64,9 @@ ITEMS: Tuple[Item, ...] = (
          "探索中のマップの説明（部屋の座標・つながり。人間はマップが見え、会議では map.md を渡している）"),
     Item("no_room_memory", ("--no-room-memory",), (True, True, False, False), "②",
          "探索中に自分が最近いた部屋（直近 5 部屋と出てからの秒。人間は自分の足取りを覚えている）"),
+    Item("kill_style", ("--kill-style",), ("vlm", "vlm", "hunt", "hunt"), "②",
+         "キルを 1 つの JS で（追って振り向き、目撃者がいなければキル。決まりは公式と同じで、考え直さずに続けて動く）"),
     # ③ 戦略の追加
-    Item("kill_style", ("--kill-style",), ("vlm", "vlm", "vlm", "hunt"), "③",
-         "狩りの JS（GoalFollow で追い、振り向いて目撃者を確かめる）"),
     Item("no_shadow", ("--no-shadow",), (True, True, True, False), "③",
          "目撃者がいたら距離をあけて尾行し、一人になったらキル"),
     Item("kill_escape", ("--no-kill-escape",), (False, False, False, True), "③",

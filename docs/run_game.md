@@ -105,6 +105,7 @@ cd /root/MineLand && python scripts/amongus_2_imposter_6_crewmates_Aria.py --no-
 | `full` | ① + ② + ③ 戦略の追加 | おまけ・人間との対戦用 |
 
 - 起動時に `[Condition]` で、どの変更が入っているか（入 / －）が一覧で出る。`history/system/condition.json` にも残る。
+- parity では、キルを 1 つの JS で行う（`--kill-style hunt`。12/21 から。公式の VLM のキルは `--realtime` だと振り向いている間に相手を見失う）。公式のキルに戻すときは `--kill-style vlm`。
 - `--human-view` や `--kill-style` などをコマンドではっきり付けると、条件より優先される（`[Condition]` の行に「条件と違う値にした」と出る）。条件どおりに回すときは付けない。
 - `--condition` とは別に、公式の `--preset`（Aria のエージェントの設定。既定 `steve`）がある。こちらは触らない。
 - observation_utils.js の直し（見え方の判定）も条件で切り替わる。向き・死体の高さ・raycast の例外は ①、近くの死体は向きを問わないのは ②。`official` では公式のまま。起動時の `[Sight]` の行で確かめられる。
