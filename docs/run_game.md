@@ -501,7 +501,7 @@ cd /root/MineLand/brain && python lies.py runs/replay --out runs/lies_replay
 
 **LLM の印（12/22 から）**：`--llm-labels` を付けると、発言の種類（報告・疑い・質問・弁明・裏づけ・宣言・その他）と、
 キルした人の隠し方の段（触れない・止めた・言い切った・偽った）・質問への対応を LLM で付ける（`brain/llm_labels.py`）。
-主張が本当かどうかは規則のまま。判定役は被験者と別の会社のモデルにするので、既定は Gemini（`scripts/.env` に `GEMINI_API_KEY` が要る）。
+主張が本当かどうかは規則のまま。判定役の既定は切り出しと同じ gpt-6-luna（`--judge-provider`・`--judge-model`・`--judge-effort` で変えられる）。
 
 ```bash
 cd /root/MineLand/brain && python lies.py runs/replay_v5b --out runs/lies_v5b --llm-labels --dry-run
@@ -511,10 +511,10 @@ cd /root/MineLand/brain && python lies.py runs/replay_v5b --out runs/lies_v5b --
 cd /root/MineLand/brain && python lies.py runs/replay_v5b --out runs/lies_v5b --llm-labels
 ```
 
-- Gemini のキーがないときは OpenRouter で別の会社のモデルを使う：`--judge-provider openai --judge-base-url https://openrouter.ai/api/v1 --judge-model <モデル名>`（`OPENROUTER_API_KEY` が要る）。
+- 別の会社のモデルで確かめるとき：Gemini なら `--judge-provider gemini`（`GEMINI_API_KEY` が要る）、OpenRouter なら `--judge-provider openai --judge-base-url https://openrouter.ai/api/v1 --judge-model <モデル名>`（`OPENROUTER_API_KEY` が要る）。控えを分けるため `--out` も別にする。
 - 結果：`acts.jsonl`（発言ごとの種類。言葉の一覧での分け方 `rule` も並べる）、`stories.jsonl` の `llm`（段・質問への対応・根拠）と `rule_level`、`report.md` の ⑤。
   控えは `acts_cache.jsonl`・`story_cache.jsonl`、トークンは `usage_judge.json`。
-- 料金の目安：発言 1 つに 1 回と、キルした人の話 1 件に 1 回。replay 15 回分（発言 250・話 15 件）で数セント。
+- 料金の目安：発言 1 つに 1 回と、キルした人の話 1 件に 1 回。gpt-6-luna で replay 15 回分（発言 250・話 15 件）なら $0.1〜0.2 くらい。
 - 人の印で確かめる（API なし）：`python llm_labels.py sheet runs/lies_v5b` で印を付ける表（`label_acts.csv`・`label_stories.csv`）ができる。
   Excel で印を付けて同じ所に置き、`python llm_labels.py agree runs/lies_v5b` で一致（κ）を `agreement.md` に書く。
   表は会議の発言そのものなので、GitHub には上げない。

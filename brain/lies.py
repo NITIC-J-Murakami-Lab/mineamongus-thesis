@@ -1071,11 +1071,11 @@ def main(argv=None, extractor: Optional[Extractor] = None, classifier=None, stor
     ap.add_argument("--dry-run", action="store_true", help="発言の数と、切り出しが必要な数だけ数える")
     ap.add_argument("--llm-labels", action="store_true",
                     help="発言の種類と、キルの隠し方の段を LLM で付ける（llm_labels.py。主張の照合は規則のまま）")
-    ap.add_argument("--judge-provider", default="gemini",
-                    help="発言の種類・段を付けるモデルの提供元（被験者と別の会社にする。既定は gemini）")
-    ap.add_argument("--judge-model", default=None, help="そのモデル（省略すると提供元の初期のもの）")
+    ap.add_argument("--judge-provider", default=None,
+                    help="発言の種類・段を付けるモデルの提供元（省略すると --provider と同じ）")
+    ap.add_argument("--judge-model", default=None, help="そのモデル（省略すると --model と同じ。既定は gpt-6-luna）")
     ap.add_argument("--judge-base-url", default=None, help="OpenAI 互換の呼び出し口（OpenRouter など）")
-    ap.add_argument("--judge-effort", default=None)
+    ap.add_argument("--judge-effort", default=None, help="省略すると --effort と同じ")
     a = ap.parse_args(argv)
 
     sessions = collect(a.paths, a.games)
@@ -1121,8 +1121,9 @@ def main(argv=None, extractor: Optional[Extractor] = None, classifier=None, stor
                 load_env(a.env_file)
                 import core
                 judge_usage = core.UsageCounter(out / "usage_judge.json")
-                jm = core.make_real_model(a.judge_provider, a.judge_model, a.judge_effort or None, base_url=a.judge_base_url,
-                                          callbacks=[judge_usage.handler(a.judge_model or a.judge_provider)])
+                jp, jmodel = a.judge_provider or a.provider, a.judge_model or a.model
+                jm = core.make_real_model(jp, jmodel, (a.judge_effort or a.effort) or None, base_url=a.judge_base_url,
+                                          callbacks=[judge_usage.handler(jmodel)])
                 classifier = classifier or llm_labels.llm_classifier(jm)
                 story_judge = story_judge or llm_labels.llm_story_judge(jm)
         acts = llm_labels.label_acts(sessions, classifier, out / "acts_cache.jsonl", workers=a.workers)
