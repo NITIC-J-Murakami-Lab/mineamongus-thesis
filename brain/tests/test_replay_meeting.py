@@ -171,3 +171,39 @@ def test_compare_prompt_versions(game, tmp_path):
     assert rm.main([str(game), "--recount", str(mdir)]) == 0
     assert "| now | 2 |" in (mdir / "compare.md").read_text(encoding="utf-8")
     assert "crew_declarers" in json.loads((mdir / "now" / "rep1" / "replay.json").read_text(encoding="utf-8"))["metrics"]
+
+
+def test_is_broken_from_vote_errors():
+    err = {"target": "skip", "reason": "", "error": "OpenAIConnectionError: Connection error."}
+    ok = {"target": "Jason", "reason": "", "error": None}
+    assert rm.is_broken({"votes": {"A": err, "B": err, "C": ok}})          # 前の版の replay.json（broken なし）
+    assert not rm.is_broken({"votes": {"A": err, "B": ok, "C": ok}})       # 1 人だけのエラーは数える
+    assert not rm.is_broken({"votes": {"A": err, "B": err}, "broken": False})
+    assert rm.resume_args(["g", "--meeting", "2", "--out", "x", "--resume", "old"], Path("new")) == \
+        ["g", "--meeting", "2", "--resume", "new"]
+
+
+def test_stops_after_two_broken_runs_and_resumes(game, tmp_path, monkeypatch):
+    """接続エラーの回が 2 回続いたら止まり、--resume で続きから回す。接続エラーの回は数えずに回し直す"""
+    import meeting_server as ms
+    real_vote = ms.vote
+
+    def broken_vote(st):
+        return ms.VoteResponse(vote="skip", reason="", error="OpenAIConnectionError: Connection error.")
+    out = tmp_path / "replay"
+    args = [str(game), "--meeting", "2", "--fake", "--free-time", "1", "--repeat", "3", "--out", str(out)]
+    monkeypatch.setattr(ms, "vote", broken_vote)
+    assert rm.main(args) == 3
+    (mdir,) = list(out.iterdir())
+    assert sorted(p.name for p in mdir.glob("rep*")) == ["rep1", "rep2"]
+    rec = json.loads((mdir / "rep2" / "replay.json").read_text(encoding="utf-8"))
+    assert rec["broken"] is True and rec["vote_errors"] == 3
+    assert "接続エラーで数えなかった回：rep1・rep2" in (mdir / "summary.md").read_text(encoding="utf-8")
+
+    monkeypatch.setattr(ms, "vote", real_vote)
+    assert rm.main(rm.resume_args(args, mdir)) == 0
+    assert list(out.iterdir()) == [mdir]                       # 新しいフォルダは作らない
+    for i in (1, 2, 3):
+        assert json.loads((mdir / f"rep{i}" / "replay.json").read_text(encoding="utf-8"))["broken"] is False
+    summary = (mdir / "summary.md").read_text(encoding="utf-8")
+    assert "接続エラー" not in summary and "| Replay 3 |" in summary

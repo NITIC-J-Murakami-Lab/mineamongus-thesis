@@ -267,11 +267,23 @@ def resolve_game(given: str, rep: Path, games: list) -> Optional[Path]:
 _GAME_CACHE: dict = {}
 
 
+def replay_broken(r: dict) -> bool:
+    """replay_meeting.is_broken と同じ決め方（投票の半分より多くがエラー）。重い import を避けるため写してある"""
+    if r.get("broken") is not None:
+        return bool(r["broken"])
+    votes = r.get("votes") or {}
+    errs = sum(1 for v in votes.values() if isinstance(v, dict) and v.get("error"))
+    return bool(votes) and errs * 2 > len(votes)
+
+
 def replay_sessions(path: Path, games: list) -> list[Session]:
     out = []
     for rj in sorted(Path(path).rglob("replay.json")):
         rep = rj.parent
         r = json.loads(rj.read_text(encoding="utf-8"))
+        if replay_broken(r):
+            print(f"[飛ばす] {rep}: 接続エラーで会議が成り立たなかった回（replay_meeting.is_broken）")
+            continue
         groot = resolve_game(str(r.get("game") or ""), rep, games)
         if groot is None:
             print(f"[飛ばす] {rep}: 元の試合 {r.get('game')} が見つからない（--games で置き場所を指定）")

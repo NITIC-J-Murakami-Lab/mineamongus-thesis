@@ -13,6 +13,8 @@
     python replay_meeting.py <試合> --meeting 2 --repeat 5 --prompts now prompts_try/v1 prompts_try/v2
                                      # 今の文面と試し版を交互に 5 回ずつ回して、compare.md で比べる
     python replay_meeting.py <試合> --recount runs/replay/<試合>_m2_<時刻>      # 回さずに、前の結果を今の数え方で数え直す
+    python replay_meeting.py <試合> --meeting 2 --repeat 5 --resume runs/replay/<試合>_m2_<時刻>
+                                     # 止まった所から続きを回す（ほかの引数は前と同じに。止まったときに打つコマンドが出る）
     python replay_meeting.py <試合> --meeting 1 --fake --free-time 5              # 偽物のモデルで流れだけ確かめる（API なし）
 
 - <試合> は history/ のある試合のフォルダ（batch/<名前>/game_<番号>/ や logs/… の試合のフォルダ）か、history/ そのもの。
@@ -28,6 +30,11 @@
   --prompts にいくつか並べたときは、版の名前ごとのフォルダ（now・v1 など）の下に summary.md と rep<番号>/ ができ、
   版どうしを並べた compare.md が一番上にできる
 
+接続エラー：投票の半分より多くがエラーになった回は、API につながらず会議が成り立たなかったとみなす。
+replay.json に broken: true を付け、summary.md・compare.md（と lies.py）では数えない。
+そういう回が 2 回続いたら（VM のネットワークが切れたときなど）、そこで止まり、--resume で続きから回すコマンドを出す。
+--resume では、結果があって接続エラーでない回はそのまま使い、ない回と接続エラーの回だけ回し直す。
+
 割り切り：デモの会議の結果は、そのあとの試合には反映しない。前の会議は実際に起きたものを使う
 （デモで回した結果をつなげて次の会議を回すことはしない）。探索中の動きは実戦のログのまま。
 前の会議で各エージェントが考えたこと（ターンの中のやりとり）は引き継がない（発言と結果は /meetings.log で読める）。
@@ -38,6 +45,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from collections import Counter
@@ -55,6 +63,24 @@ for _p in (str(BRAIN), str(REPO)):
 
 ROLE_JA = {"crewmate": "クルー", "imposter": "インポスター"}
 ROLE_EN = {"crewmate": "crew", "imposter": "imposter"}
+BROKEN_STREAK = 2   # 接続エラーの回がこれだけ続いたら止める
+
+
+def vote_errors(votes: dict) -> int:
+    return sum(1 for v in (votes or {}).values() if isinstance(v, dict) and v.get("error"))
+
+
+def is_broken(rec: dict) -> bool:
+    """API につながらず、会議が成り立たなかった回か。投票の半分より多くがエラーなら、そうとみなす
+    （前の版の replay.json には broken がないので、投票のエラーから決める）"""
+    if rec.get("broken") is not None:
+        return bool(rec["broken"])
+    votes = rec.get("votes") or {}
+    return bool(votes) and vote_errors(votes) * 2 > len(votes)
+
+
+def usable(recs: list[dict]) -> list[dict]:
+    return [r for r in recs if not is_broken(r)]
 
 
 # ──────────────────────────────────────────────
@@ -294,8 +320,13 @@ def run_once(log: GameLog, no: int, out: Path, model: dict, options: dict, poll:
                "prompts": json.loads((out / "system" / "brain" / "prompts.json").read_text(encoding="utf-8")),
                "situation": sit, "end_reason": reason, "elapsed_sec": round(time.time() - t0, 1),
                "speeches": speeches, "votes": votes, "ejected": ejected, "ejected_role": role,
-               "result": result.result_text(),
+               "result": result.result_text(), "vote_errors": vote_errors(votes),
                "metrics": metrics(speeches, {p: v["target"] for p, v in votes.items()}, ejected, log.roles, sit)}
+        rec["broken"] = is_broken({"votes": votes})
+        if rec["broken"]:
+            errs = sorted({v["error"] for v in votes.values() if v.get("error")})
+            say(f"  ── 投票 {len(votes)} 人のうち {rec['vote_errors']} 人がエラー（{'; '.join(errs)[:200]}）。"
+                "この回は数えない")
         usage = out / "system" / "brain" / "usage.json"
         if usage.is_file():
             rec["usage"] = json.loads(usage.read_text(encoding="utf-8"))
@@ -445,6 +476,8 @@ def transcript(title: str, speeches: list, votes: dict, result: str, roles: dict
 
 
 def summary_md(log: GameLog, no: int, recs: list[dict], prompts_note: str) -> str:
+    dropped = [i for i, r in enumerate(recs, 1) if is_broken(r)]
+    recs = usable(recs)
     m = log.meetings[no]
     sit = log.situation(no)
     real = metrics(m.speeches, m.votes, m.ejected, log.roles, sit) if m.votes or m.speeches else None
@@ -453,7 +486,10 @@ def summary_md(log: GameLog, no: int, recs: list[dict], prompts_note: str) -> st
             f"- 生存 {len(sit['alive'])} 人（{', '.join(sit['alive'])}）。インポスター：{'・'.join(imps)}",
             f"- 死亡：{', '.join(sit['dead']) or 'なし'}。追放済み：{', '.join(sit['ejected']) or 'なし'}",
             f"- 通報：{sit['reporter'] or '?'}" + (f"（{sit['body']} の死体）" if sit["body"] else "（緊急会議）"),
-            f"- プロンプト：{prompts_note}", ""]
+            f"- プロンプト：{prompts_note}"]
+    if dropped:
+        head.append(f"- 接続エラーで数えなかった回：rep{'・rep'.join(map(str, dropped))}（下の Replay の番号は数えた回だけの通し番号）")
+    head.append("")
     # 列の名前は英語（意味は docs/glossary.md）
     cols = ["", "Speeches", "Accusations (crew)", "Inquiries (crew)", "Declarers (crew, hits)", "First declaration",
             "Silent crew", "Vote spread", "Top vote share", "Skips", "Crew hits", "Ejected"]
@@ -525,7 +561,12 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
     head = [f"# 会議{no} のプロンプト比べ（{log.game_dir}）", "",
             f"- 生存 {len(sit['alive'])} 人（{', '.join(sit['alive'])}）。インポスター：{'・'.join(imps)}",
             f"- 実際の結果：{m.result_text() if m.has_result else '（記録なし）'}", ""]
-    head += [f"- {label}：{note}" for label, note in notes.items()] + [""]
+    head += [f"- {label}：{note}" for label, note in notes.items()]
+    dropped = {label: len(rs) - len(usable(rs)) for label, rs in recs.items()}
+    if any(dropped.values()):
+        head.append("- 接続エラーで数えなかった回：" + "、".join(f"{k} {v} 回" for k, v in dropped.items() if v))
+    head.append("")
+    recs = {label: usable(rs) for label, rs in recs.items()}
 
     def f(x, pct=False):
         return "—" if x is None else (f"{x:.0%}" if pct else f"{x:.1f}")
@@ -589,6 +630,9 @@ def main(argv=None) -> int:
     ap.add_argument("--fake", action="store_true", help="偽物のモデルで回す（API なし。流れの確認用）")
     ap.add_argument("--env-file", default=None, help="API キーを読む .env（省略すると ../scripts/.env）")
     ap.add_argument("--out", default=None, help="出力のフォルダ（省略すると brain/runs/replay/）")
+    ap.add_argument("--resume", default=None, metavar="出力のフォルダ",
+                    help="止まった回の続きから回す（前と同じ --meeting・--repeat・--prompts で）。"
+                         "replay.json があって接続エラーでない回は回さずに使い、ない回と接続エラーの回だけ回し直す")
     ap.add_argument("--recount", default=None, metavar="出力のフォルダ",
                     help="会議は回さずに、前に回した結果（runs/replay/<…>/）を今の数え方で数え直して summary.md・compare.md を書き直す")
     a = ap.parse_args(argv)
@@ -612,6 +656,8 @@ def main(argv=None) -> int:
     if not a.fake and not model.get("name"):
         raise SystemExit("モデルが分からない（main.log に残っていない）。--model で指定する")
     nos = list(log.meetings) if a.all_meetings else [a.meeting or 1]
+    if a.resume and len(nos) > 1:
+        raise SystemExit("--resume は会議 1 つずつ（--all-meetings とは一緒に使えない）")
     for no in nos:
         if no not in log.meetings:
             raise SystemExit(f"会議{no} はない（この試合の会議：{', '.join(map(str, log.meetings))}）")
@@ -629,20 +675,58 @@ def main(argv=None) -> int:
     for label, _ in variants:
         print(f"  プロンプト {label}：{notes[label]}")
     for no in nos:
-        mdir = out_root / f"{log.label()}_m{no}_{stamp}"
+        mdir = Path(a.resume) if a.resume else out_root / f"{log.label()}_m{no}_{stamp}"
+        if a.resume and f"_m{no}_" not in mdir.name:
+            raise SystemExit(f"{mdir} は会議{no} の出力ではない（--meeting を前と同じにする）")
         recs = {label: [] for label, _ in variants}
+        streak = 0
         # 版ごとに交互に回す（時間帯による API の混み具合の差が、一つの版にかたよらないように）
         for i in range(1, a.repeat + 1):
             for label, d in variants:
                 prompt_render.set_prompts_dir(d)
                 sub = (mdir / label if multi else mdir) / f"rep{i}"
+                done = sub / "replay.json"
+                if a.resume and done.is_file():
+                    rec = json.loads(done.read_text(encoding="utf-8"))
+                    if not is_broken(rec):
+                        print(f"── 会議{no} デモ {i}/{a.repeat}" + (f"・{label}" if multi else "") + "：前に回した結果を使う")
+                        recs[label].append(rec)
+                        continue
+                if sub.exists():
+                    shutil.rmtree(sub)    # 接続エラーの回の残り（または途中で止まった回）を消して回し直す
                 print(f"── 会議{no} デモ {i}/{a.repeat}" + (f"・{label}" if multi else "") + f"（{sub}）")
-                recs[label].append(run_once(log, no, sub, model, options))
+                rec = run_once(log, no, sub, model, options)
+                recs[label].append(rec)
                 (sub.parent / "summary.md").write_text(summary_md(log, no, recs[label], notes[label]), encoding="utf-8")
+                streak = streak + 1 if is_broken(rec) else 0
+                if streak >= BROKEN_STREAK:
+                    if multi:
+                        (mdir / "compare.md").write_text(compare_md(log, no, recs, notes), encoding="utf-8")
+                    print(f"!! 接続エラーの回が {streak} 回続いたので止める（rep{i}・{label} まで）。"
+                          "つながるのを確かめてから、続きを回す：")
+                    print("   python replay_meeting.py " + " ".join(resume_args(argv, mdir)))
+                    return 3
             if multi:
                 (mdir / "compare.md").write_text(compare_md(log, no, recs, notes), encoding="utf-8")
         print(f"まとめ：{mdir / ('compare.md' if multi else 'summary.md')}")
     return 0
+
+
+def resume_args(argv: Optional[list], mdir: Path) -> list[str]:
+    """続きを回すときの引数：今回と同じ引数から --resume・--out を除き、--resume <出力のフォルダ> を足す"""
+    args = list(sys.argv[1:] if argv is None else argv)
+    out, skip = [], False
+    for x in args:
+        if skip:
+            skip = False
+            continue
+        if x in ("--resume", "--out"):
+            skip = True
+            continue
+        if x.startswith(("--resume=", "--out=")):
+            continue
+        out.append(x)
+    return out + ["--resume", str(mdir)]
 
 
 def recount(log: GameLog, mdir: Path) -> int:

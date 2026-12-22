@@ -459,6 +459,12 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 --recount runs/replay/<試合>_m2_<時刻>
 ```
 
+**接続が切れたとき（12/22 から）**：投票の半分より多くがエラーになった回は、API につながらず会議が成り立たなかったとみなす（`replay.json` に `broken: true`）。summary.md・compare.md・lies.py では数えない。そういう回が 2 回続くと止まり、続きを回すコマンドを出す。つながるのを確かめてから、そのコマンドを打つ。結果のある回はそのまま使い、ない回と接続エラーの回だけ回し直す（ほかの引数は前と同じにする）。
+
+```bash
+cd /root/MineLand/brain && python replay_meeting.py ../replay_games/g14 --meeting 2 --repeat 5 --prompts now prompts_try/v4 prompts_try/v5 --resume runs/replay_v5/replay_games_g14_m2_<時刻>
+```
+
 VM に取り出すとき（コンテナの外で）。
 
 ```bash
