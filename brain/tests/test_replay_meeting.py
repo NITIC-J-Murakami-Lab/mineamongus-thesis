@@ -207,3 +207,27 @@ def test_stops_after_two_broken_runs_and_resumes(game, tmp_path, monkeypatch):
         assert json.loads((mdir / f"rep{i}" / "replay.json").read_text(encoding="utf-8"))["broken"] is False
     summary = (mdir / "summary.md").read_text(encoding="utf-8")
     assert "接続エラー" not in summary and "| Replay 3 |" in summary
+
+
+def test_crew_tips_reach_only_the_crew(game, tmp_path):
+    """--crew-style tips：クルーだけに tips の版が渡る。インポスターは minimal のまま"""
+    import core
+    import meeting_server as ms
+    seen = {}
+    real = core.crew_prompt
+
+    def spy(name, style="minimal", tips_text="", *args, **kw):
+        seen[name] = (style, tips_text)
+        return real(name, style, tips_text, *args, **kw)
+    out = tmp_path / "replay"
+    try:
+        core.crew_prompt = spy
+        assert rm.main([str(game), "--meeting", "2", "--fake", "--free-time", "1", "--out", str(out),
+                        "--crew-style", "tips", "--tips-version", "0"]) == 0
+    finally:
+        core.crew_prompt = real
+    (mdir,) = list(out.iterdir())
+    opts = json.loads((mdir / "rep1" / "replay.json").read_text(encoding="utf-8"))["game_options"]
+    assert (opts["crew_style"], opts["imposter_style"], opts["tips_version"]) == ("tips", "minimal", 0)
+    assert seen and all(st == "tips" and core.DEFAULT_TIPS["crewmate"][0] in tx for st, tx in seen.values())
+    assert set(seen) <= {p for p, r in ROLES.items() if r == "crewmate"}

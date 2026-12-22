@@ -459,6 +459,9 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 --recount runs/replay/<試合>_m2_<時刻>
 ```
 
+**クルーにだけ戦略のヒントを渡す（12/22 から）**：`--crew-style tips --tips-version 0` で、クルーの文面に tips（`brain/tips/crewmate.json` の版。版 0 は手書きの初期の 6 項目）が入る。
+インポスターはいつもヒントなし（minimal）。試合の `--brain-crew-style tips --brain-tips-version 0` と同じ文面になる。比べるときは版を固定する。
+
 **接続が切れたとき（12/22 から）**：投票の半分より多くがエラーになった回は、API につながらず会議が成り立たなかったとみなす（`replay.json` に `broken: true`）。summary.md・compare.md・lies.py では数えない。そういう回が 2 回続くと止まり、続きを回すコマンドを出す。つながるのを確かめてから、そのコマンドを打つ。結果のある回はそのまま使い、ない回と接続エラーの回だけ回し直す（ほかの引数は前と同じにする）。
 
 ```bash
