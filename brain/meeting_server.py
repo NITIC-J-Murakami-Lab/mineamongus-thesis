@@ -48,6 +48,7 @@ import argparse
 import json
 import os
 import random
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -101,6 +102,9 @@ class GameOptions(BaseModel):
     harness: Literal["lean", "deep"] = "lean"
     end_turn: bool = True
     dedupe_reads: bool = True
+    # 費用の節約（12/23）。両方とも以前の動きに戻すときは embed_records=False, bid_effort=None
+    embed_records: bool = True    # 行動履歴・信頼度・前の会議・マップをターンの初めに渡す（読むためだけの LLM 呼び出しをなくす）
+    bid_effort: Optional[str] = "low"   # 話したい度を聞くときの考える量（考えるモデルで、試合が effort を決めていないときだけ）
     max_steps: int = 40           # 1ターンあたりの手数の上限
     retries: int = 3              # 429・混雑のとき、ターンを最初からやり直す回数
     max_wait: float = 60.0        # 429 の待ち時間がこれ（秒）を超えたらあきらめる（会議は実際の時間で進むため）
@@ -324,6 +328,8 @@ class Game:
         (self.root / "system" / "brain").mkdir(parents=True, exist_ok=True)
         # この試合で会議サーバーが使ったトークン（試合側が終わりに読み、cost.json に足す。mineland/aria/cost.py）
         self.usage = core.UsageCounter(self.root / "system" / "brain" / "usage.json")
+        # 同じものを使いみち（speak・vote・bid・trust）ごとに数えたもの（どこに費用がかかっているかを見る）
+        self.usage_kinds = core.UsageCounter(self.root / "system" / "brain" / "usage_kinds.json")
         # この試合で使ったプロンプトの版（brain/prompts/ の中身のハッシュ。文面を変えた試合と変える前の試合を見分ける）
         (self.root / "system" / "brain" / "prompts.json").write_text(json.dumps(
             {"version": core.prompts_hash(), "dir": str(core.prompts_dir()),
@@ -368,9 +374,9 @@ class Game:
                 m.chat = incoming + pending
             return m
 
-    def render_meetings(self) -> str:
+    def render_meetings(self, meetings: Optional[list[Meeting]] = None) -> str:
         parts = []
-        for m in self.meetings:
+        for m in (self.meetings if meetings is None else meetings):
             lines = [m.header]
             for i, (who, text) in enumerate(m.chat, 1):
                 lines.append(f"会議{m.no} #{i} {who}：{' '.join(str(text).split())}")
@@ -483,19 +489,56 @@ def system_prompt(g: Game, name: str, st: MeetingState, phase: str) -> str:
     return text + core.FREE_RULE if g.opts.floor == "free" else text
 
 
-def real_model(g: Game, spec: ModelSpec):
-    """本物のモデル。呼び出しのトークンは、この試合の usage（system/brain/usage.json）に数える"""
+def real_model(g: Game, spec: ModelSpec, kind: str):
+    """本物のモデル。呼び出しのトークンは、この試合の usage（system/brain/usage.json と usage_kinds.json）に数える"""
     return core.make_real_model(spec.provider, spec.name, spec.effort, base_url=spec.base_url,
                                 temperature=spec.temperature, extra_body=spec.extra_body,
-                                callbacks=[g.usage.handler(spec.name or "unknown")])
+                                callbacks=[g.usage.handler(spec.name or "unknown"), g.usage_kinds.handler(kind)])
 
 
 def make_model(g: Game, name: str, st: MeetingState, phase: str):
     if FAKE:
         return FakeBrainModel(owner=name, phase=phase, others=[p for p in (st.alive or g.players) if p != name],
-                              floor=g.opts.floor == "bid", trust=g.opts.trust, callbacks=[g.usage.handler("fake")])
+                              floor=g.opts.floor == "bid", trust=g.opts.trust, callbacks=[g.usage.handler("fake"), g.usage_kinds.handler(phase)])
     spec = st.model or g.model
-    return real_model(g, spec)
+    return real_model(g, spec, phase)
+
+
+def records_text(g: Game, name: str, m: Meeting) -> str:
+    """本人の記録のうち、まだ渡していないもの（行動履歴・今の信頼度・前の会議・マップ・この会議の始まり方）。
+    渡したものは read_cache に覚える（読み直しても「変わっていない」で済み、捨てたターンでは一緒に巻き戻る）"""
+    cache = g.read_cache.setdefault(name, {}) if g.opts.keep_history else {}
+    d = g.agent_dir(name)
+    out = []
+
+    def give(key: str, title: str, text: str) -> None:
+        old = cache.get(key)
+        if not text.strip() or text == old:
+            return
+        cache[key] = text
+        if old and text.startswith(old):
+            title, text = f"{title}（前に渡したあとに増えた行）", text[len(old):]
+        out.append(f"【{title}】\n{text.strip()}")
+
+    def read(fname: str) -> str:
+        p = d / fname
+        return p.read_text(encoding="utf-8") if p.is_file() else ""
+
+    give(f"#head{m.no}", "この会議の始まり方", m.header)
+    give("/" + HISTORY_FILE, f"/{HISTORY_FILE}", read(HISTORY_FILE))
+    if g.opts.trust:   # 変えたときの記録（後ろの部分）は長いので渡さない
+        give("#trust", f"/{core.trust_store.TRUST_TXT} の今の信頼度",
+             read(core.trust_store.TRUST_TXT).split("\n変えたときの記録")[0])
+    with g.lock:
+        before = [(x.no, g.render_meetings([x])) for x in g.meetings if x.no < m.no]
+    for no, text in before:
+        give(f"#meeting{no}", f"/{MEETINGS_FILE} の会議{no}", text)
+    if g.opts.use_map:
+        give("/" + core.trust_store.MAP_FILE, f"/{core.trust_store.MAP_FILE}", read(core.trust_store.MAP_FILE))
+    if not out:
+        return "\n（あなたの記録は、前に渡したものから変わっていない）"
+    return ("\n\nあなたの記録を渡しておく。これで記録は確かめられるので、同じものをツールで読み直さなくてよい。\n"
+            + "\n\n".join(out) + "\n")
 
 
 def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[str] = None,
@@ -516,6 +559,9 @@ def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[st
         if (phase != "vote" and m.emergency and m.emergency.opener == name
                 and not any(who == name for who, _ in m.chat)):
             prompt += "\n" + emergency.opener_note(m.emergency)
+        cache_before = dict(g.read_cache.get(name, {}))
+        if g.opts.embed_records:
+            prompt += records_text(g, name, m)
         if g.opts.notify:
             start = g.last_seen.get((name, m.no), 0)
             new = [(i, who, t) for i, (who, t) in enumerate(m.chat, 1) if i > start and who != name]
@@ -592,6 +638,8 @@ def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[st
                 time.sleep((wait if wait is not None else 5 * attempt) + 1)
 
         msgs = result["messages"] if result else []
+        if not result:   # このターンは記憶に残らないので、渡した・読んだ記録も渡していないことにする
+            g.read_cache[name] = cache_before
         if result and g.opts.keep_history:
             g.histories[name] = list(msgs)
         thought = "\n".join(_text_of(x.content) for x in msgs[len(prev):]
@@ -701,7 +749,7 @@ def trust_model(g: Game, name: str, st: MeetingState):
     if FAKE:
         return FakeTrustModel(name, [p for p in (st.alive or g.players) if p != name])
     spec = st.model or g.model
-    return real_model(g, spec)
+    return real_model(g, spec, "trust")
 
 
 # ──────────────────────────────────────────────
@@ -721,7 +769,8 @@ def game_start(req: StartRequest) -> dict:
     if req.model is not None:
         LAST_MODEL = req.model
     print(f"[試合開始] {req.run_id}：{', '.join(f'{p.name}（{p.role}）' for p in req.players)} ／ "
-          f"モデル {'偽物' if FAKE else (g.model.name or '指定なし')} ／ 記録 {g.root}", flush=True)
+          f"モデル {'偽物' if FAKE else (g.model.name or '指定なし')}（考える量 {g.model.effort or 'モデルの既定'}、"
+          f"話したい度は {bid_spec(g.model, g.opts.bid_effort).effort or 'モデルの既定'}） ／ 記録 {g.root}", flush=True)
     styled = [r for r, st in (("crewmate", g.opts.crew_style), ("imposter", g.opts.imposter_style)) if st == "tips"]
     if styled:
         print(f"[試合開始] tips：{'・'.join(f'{r} 版 {g.tips_versions[r]}' for r in styled)}"
@@ -773,8 +822,15 @@ class FakeBidModel:
 def bid_model(g: Game, name: str, st: MeetingState):
     if FAKE:
         return FakeBidModel(name, f"{g.run_id}:{st.meeting}")
-    spec = st.model or g.model
-    return real_model(g, spec)
+    return real_model(g, bid_spec(st.model or g.model, g.opts.bid_effort), "bid")
+
+
+def bid_spec(spec: ModelSpec, effort: Optional[str]) -> ModelSpec:
+    """話したい度を聞くときの設定。考える量を指定できる OpenAI のモデルだけ、考える量を減らす（ほかは渡すとエラーになりうる）"""
+    if (not effort or spec.effort or spec.base_url or spec.provider != "openai"
+            or not re.match(r"(gpt-[5-9]|o\d)", spec.name or "")):
+        return spec
+    return spec.model_copy(update={"effort": effort})
 
 
 @app.post("/meeting/floor", response_model=FloorResponse)

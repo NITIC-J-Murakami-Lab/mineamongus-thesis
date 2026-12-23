@@ -338,6 +338,11 @@ def run_once(log: GameLog, no: int, out: Path, model: dict, options: dict, poll:
         usage = out / "system" / "brain" / "usage.json"
         if usage.is_file():
             rec["usage"] = json.loads(usage.read_text(encoding="utf-8"))
+            kinds = usage.with_name("usage_kinds.json")
+            if kinds.is_file():
+                rec["usage_kinds"] = json.loads(kinds.read_text(encoding="utf-8"))
+                say("  トークン（入力 / 出力 / 回数）：" + "、".join(
+                    f"{k} {u['input']:,} / {u['output']:,} / {u['calls']}" for k, u in sorted(rec["usage_kinds"].items())))
         (out / "replay.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
         (out / "transcript.md").write_text(transcript(f"会議{no}（デモ {out.name}）", speeches, rec["votes"],
                                                       result.result_text(), log.roles), encoding="utf-8")
@@ -642,6 +647,9 @@ def main(argv=None) -> int:
     ap.add_argument("--tips-dir", default=None, help="tips の置き場所（<役職>.json。省略すると brain/tips）")
     ap.add_argument("--no-emergency", action="store_true",
                     help="緊急会議の処理（全員への知らせ・開いた人の理由・クルーの進め方）を入れない（12/23 より前と同じ。比べる用）")
+    ap.add_argument("--no-saving", action="store_true",
+                    help="費用の節約（記録をターンの初めに渡す・話したい度を聞くときの考える量を減らす）を入れない"
+                         "（12/23 より前と同じ。比べる用）")
     ap.add_argument("--fake", action="store_true", help="偽物のモデルで回す（API なし。流れの確認用）")
     ap.add_argument("--env-file", default=None, help="API キーを読む .env（省略すると ../scripts/.env）")
     ap.add_argument("--out", default=None, help="出力のフォルダ（省略すると brain/runs/replay/）")
@@ -679,6 +687,8 @@ def main(argv=None) -> int:
     options = {"floor": "free", "free_time": a.free_time}
     if a.max_writers is not None:
         options["free_max_writers"] = a.max_writers
+    if a.no_saving:
+        options.update(embed_records=False, bid_effort=None)
     if a.no_emergency:
         options["emergency"] = False
     if a.crew_style == "tips":

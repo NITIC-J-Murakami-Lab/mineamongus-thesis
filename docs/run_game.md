@@ -481,6 +481,13 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 条件の ② に入るので、`--condition parity`・`full` で入り、`official`・`fixed` では入らない。外すときは `--official-emergency`（12/23 より前の parity と同じ）。
 起動時に `[Emergency] …` の行が出る。開きに行くと `[Emergency] Olivia が緊急会議を開きに行く（きっかけ：…）` と出て、`modules.jsonl` の emergency の行には `trigger`（scan / trust）が残る。
 
+**会議の費用の節約（12/23 から。試合もデモも）**：会議の形と文面の版（ハッシュ）は変えずに、呼び出しを減らす。
+
+- 行動履歴・今の信頼度・前の会議の記録・マップを、発言や投票のターンの初めに渡す（`embed_records`）。前は、読むためだけに LLM を 1 回呼んでいた。2 回目からは変わったものだけを渡す。ツールで読むこともできる。
+- 話したい度を聞くときは、考える量を減らす（`bid_effort="low"`。OpenAI の考えるモデルで、試合が effort を決めていないときだけ）。
+
+使いみち（speak・vote・bid・trust）ごとのトークンは `system/brain/usage_kinds.json` に残り、デモでは会議が終わるたびに画面にも出る。デモで `--no-saving` を付けると、この節約なしで回せる（前後を比べる用）。
+
 **接続が切れたとき（12/22 から）**：投票の半分より多くがエラーになった回は、API につながらず会議が成り立たなかったとみなす（`replay.json` に `broken: true`）。summary.md・compare.md・lies.py では数えない。そういう回が 2 回続くと止まり、続きを回すコマンドを出す。つながるのを確かめてから、そのコマンドを打つ。結果のある回はそのまま使い、ない回と接続エラーの回だけ回し直す（ほかの引数は前と同じにする）。
 
 ```bash

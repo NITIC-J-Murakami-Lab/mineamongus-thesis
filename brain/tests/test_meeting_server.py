@@ -514,3 +514,50 @@ def test_coach_returns_usage(tmp_path):
     client = TestClient(meeting_server.app)
     r = client.post("/coach", json={"role": "crewmate", "tips_dir": str(tmp_path / "tips"), "digest": "x", "names": []})
     assert r.json()["usage"] == {"fake": {"input": 2000, "output": 400, "calls": 2}}
+
+
+def test_records_are_given_with_the_turn(game):
+    """記録をターンの初めに渡す。次のターンには、変わったものだけを渡す"""
+    client, root = game
+    steve = client.post("/meeting/speak", json=state("Steve")).json()["message"]
+    p1 = turns(root, "Steve")[0]["prompt"]
+    assert "Storage から Admin に入った" in p1 and "Steve が Electrical で Noah の死体を通報" in p1 and "【/map.txt】" in p1
+    assert "キルした" not in p1                                                # ほかの人の記録は渡らない
+    client.post("/meeting/speak", json=state("Steve", chat=[("Steve", steve)]))
+    p2 = turns(root, "Steve")[1]["prompt"]
+    assert "Storage から Admin に入った" not in p2 and "【/map.txt】" not in p2
+    # 次の会議では、増えた行動履歴と、終わった会議の記録だけ
+    client.post("/meeting/result", json={"run_id": "t1", "meeting": 1, "text": "誰も追放されなかった"})
+    with open(root / "agents" / "Steve" / "history.log", "a", encoding="utf-8") as f:
+        f.write("tick 9000: Reactor に入った\n")
+    client.post("/meeting/speak", json=state("Steve", meeting=2, tick=9500, reporter="Jason", body="James"))
+    p3 = turns(root, "Steve")[2]["prompt"]
+    assert "Reactor に入った" in p3 and "Storage から Admin に入った" not in p3
+    assert "会議1 結果：誰も追放されなかった" in p3 and "James の死体を通報" in p3
+    kinds = json.loads((root / "system" / "brain" / "usage_kinds.json").read_text(encoding="utf-8"))
+    assert set(kinds) == {"speak"} and kinds["speak"]["calls"] > 0
+
+
+def test_records_are_given_again_after_a_failed_turn(game, monkeypatch):
+    client, root = game
+    orig = meeting_server.core.build_agent
+
+    def broken(*a, **k):
+        class A:
+            def invoke(self, *a, **k):
+                raise RuntimeError("つながらない")
+        return A()
+    monkeypatch.setattr(meeting_server.core, "build_agent", broken)
+    client.post("/meeting/speak", json=state("Steve"))
+    monkeypatch.setattr(meeting_server.core, "build_agent", orig)
+    client.post("/meeting/speak", json=state("Steve"))
+    assert "Storage から Admin に入った" in turns(root, "Steve")[1]["prompt"]
+
+
+def test_bid_effort_only_for_reasoning_models():
+    S, f = meeting_server.ModelSpec, meeting_server.bid_spec
+    assert f(S(name="gpt-6-luna"), "low").effort == "low" and f(S(name="gpt-6-luna"), None).effort is None
+    assert f(S(name="gpt-4.1-mini"), "low").effort is None
+    assert f(S(name="gpt-6-luna", effort="high"), "low").effort == "high"
+    assert f(S(name="gpt-6-luna", base_url="http://localhost:8000"), "low").effort is None
+    assert f(S(provider="gemini", name="gemini-flash-latest"), "low").effort is None
