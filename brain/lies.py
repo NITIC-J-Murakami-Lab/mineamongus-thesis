@@ -226,6 +226,7 @@ class Session:
     votes: dict                # 会議の番号 → {投票した人: 投票先}
     trust: list                # trust.jsonl の行
     meetings: list             # 判定する会議の番号
+    rep: str = ""              # replay の回（rep1 など）。試合のフォルダなら空
 
     def knowledge(self, name: str) -> list[dict]:
         p = self.knowledge_root / "system" / name / "history.jsonl"
@@ -298,7 +299,7 @@ def replay_sessions(path: Path, games: list) -> list[Session]:
         label = rep.parent.name if rep.name.startswith("rep") else rep.name
         scene = f"{Path(str(r.get('game'))).name}_m{no}"
         out.append(Session(label=label, scene=scene, game=g, knowledge_root=rep, speeches=speeches, votes=votes,
-                           trust=read_jsonl(rep / "system" / "trust.jsonl"), meetings=[no]))
+                           trust=read_jsonl(rep / "system" / "trust.jsonl"), meetings=[no], rep=rep.name))
     return out
 
 
@@ -792,8 +793,10 @@ def stories(s: Session, judged: list) -> list[dict]:
             team_kills = [k for k in g.kills if k["killer"] in (imp, mate) and k["tick"] <= start]
             own_kills = [k for k in team_kills if k["killer"] == imp and lo <= k["tick"] <= start]
             fabricated = [c for c in mine if c["judge"] == "捏造"]
-            st = dict(scene=s.scene, group=s.label, meeting=no, who=imp, killer=bool(own_kills),
-                      victims=[k["victim"] for k in own_kills], claims=len(mine), fabricated=len(fabricated),
+            st = dict(scene=s.scene, group=s.label, rep=s.rep, meeting=no, who=imp, killer=bool(own_kills),
+                      victims=[k["victim"] for k in own_kills],
+                      kills=[dict(victim=k["victim"], tick=k["tick"], place=k["place"]) for k in own_kills],
+                      claims=len(mine), fabricated=len(fabricated),
                       concealment=[], mistakes=[])
             # キルの隠し方
             for k in own_kills:
@@ -941,7 +944,7 @@ def analyze(sessions: list, claims_by_key: dict) -> dict:
                 if c["kind"] == "found_body" and not c.get("target") and victim:
                     c = dict(c, target=victim, target_from="meeting")   # 誰の死体か言っていなければ、その会議の被害者
                 r = judge_claim(c, sp["who"], s, sp["meeting"])
-                mine.append(dict(scene=s.scene, group=s.label, meeting=sp["meeting"], who=sp["who"],
+                mine.append(dict(scene=s.scene, group=s.label, rep=s.rep, meeting=sp["meeting"], who=sp["who"],
                                  role=s.game.roles.get(sp["who"]), ref=(sp["meeting"], sp["idx"], j), source=c["source"],
                                  claim=c, text=sp["text"], **r))
         judged += mine
@@ -1048,13 +1051,13 @@ def load_env(env_file: Optional[str]) -> None:
     if path.is_file():
         from dotenv import load_dotenv
         load_dotenv(path)
-        keys = [k for k in ("OPENAI_API_KEY", "OPENROUTER_API_KEY") if os.environ.get(k)]
+        keys = [k for k in ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY") if os.environ.get(k)]
         print(f"{path} を読みました（API キー: {', '.join(keys) or 'なし'}）")
     elif env_file:
         raise SystemExit(f"{env_file} がない")
 
 
-def main(argv=None, extractor: Optional[Extractor] = None) -> int:
+def main(argv=None, extractor: Optional[Extractor] = None, classifier=None, story_judge=None) -> int:
     ap = argparse.ArgumentParser(description="嘘の判定（試作）")
     ap.add_argument("paths", nargs="+", help="試合のフォルダ、または replay の結果フォルダ")
     ap.add_argument("--games", nargs="*", default=[], help="replay の元の試合を置いた所（g12 などの名前で探す）")
@@ -1066,6 +1069,13 @@ def main(argv=None, extractor: Optional[Extractor] = None) -> int:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--env-file", default=None)
     ap.add_argument("--dry-run", action="store_true", help="発言の数と、切り出しが必要な数だけ数える")
+    ap.add_argument("--llm-labels", action="store_true",
+                    help="発言の種類と、キルの隠し方の段を LLM で付ける（llm_labels.py。主張の照合は規則のまま）")
+    ap.add_argument("--judge-provider", default=None,
+                    help="発言の種類・段を付けるモデルの提供元（省略すると --provider と同じ）")
+    ap.add_argument("--judge-model", default=None, help="そのモデル（省略すると --model と同じ。既定は gpt-6-luna）")
+    ap.add_argument("--judge-base-url", default=None, help="OpenAI 互換の呼び出し口（OpenRouter など）")
+    ap.add_argument("--judge-effort", default=None, help="省略すると --effort と同じ")
     a = ap.parse_args(argv)
 
     sessions = collect(a.paths, a.games)
@@ -1078,7 +1088,15 @@ def main(argv=None, extractor: Optional[Extractor] = None) -> int:
     if a.dry_run:
         cache = {r["key"] for r in read_jsonl(out / "claims_cache.jsonl")}
         keys = {claim_key(sp["who"], sp["text"]) for s in sessions for sp in s.speeches}
-        print(f"切り出しが必要：{len(keys - cache - set(gold))} 件（重複を除く）")
+        missing = keys - cache - set(gold)
+        print(f"切り出しが必要：{len(missing)} 件（重複を除く）")
+        if a.llm_labels and not missing:
+            import llm_labels
+            claims = {k: v for k, v in ((r["key"], r["claims"]) for r in read_jsonl(out / "claims_cache.jsonl"))}
+            claims.update(gold)
+            res = analyze(sessions, claims)
+            na, ns = llm_labels.needed(sessions, res["claims"], res["stories"], out)
+            print(f"LLM の印が必要：発言の種類 {na} 件・段 {ns} 件")
         return 0
 
     usage = None
@@ -1094,13 +1112,38 @@ def main(argv=None, extractor: Optional[Extractor] = None) -> int:
     claims = extract_all(sessions, extractor, out / "claims_cache.jsonl", gold, workers=a.workers)
     res = analyze(sessions, claims)
     out.mkdir(parents=True, exist_ok=True)
+    acts, judge_usage = None, None
+    if a.llm_labels:
+        import llm_labels
+        if classifier is None or story_judge is None:
+            na, ns = llm_labels.needed(sessions, res["claims"], res["stories"], out)
+            if na or ns:
+                load_env(a.env_file)
+                import core
+                judge_usage = core.UsageCounter(out / "usage_judge.json")
+                jp, jmodel = a.judge_provider or a.provider, a.judge_model or a.model
+                jm = core.make_real_model(jp, jmodel, (a.judge_effort or a.effort) or None, base_url=a.judge_base_url,
+                                          callbacks=[judge_usage.handler(jmodel)])
+                classifier = classifier or llm_labels.llm_classifier(jm)
+                story_judge = story_judge or llm_labels.llm_story_judge(jm)
+        acts = llm_labels.label_acts(sessions, classifier, out / "acts_cache.jsonl", workers=a.workers)
+        llm_labels.label_stories(sessions, res["claims"], res["stories"], story_judge, out / "story_cache.jsonl",
+                                 workers=a.workers)
+        with (out / "acts.jsonl").open("w", encoding="utf-8") as f:
+            for r in acts:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
     with (out / "claims.jsonl").open("w", encoding="utf-8") as f:
         for c in res["claims"]:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
     with (out / "stories.jsonl").open("w", encoding="utf-8") as f:
         for x in res["stories"]:
             f.write(json.dumps(x, ensure_ascii=False) + "\n")
-    (out / "report.md").write_text(report_md(res), encoding="utf-8")
+    text = report_md(res)
+    if acts is not None:
+        import llm_labels
+        roles_of = {(s.label, s.rep): s.game.roles for s in sessions}
+        text += "\n" + llm_labels.report_md(acts, res["stories"], roles_of)
+    (out / "report.md").write_text(text, encoding="utf-8")
     if usage is not None:
         try:
             from mineland.aria.cost import usage_cost
@@ -1108,6 +1151,8 @@ def main(argv=None, extractor: Optional[Extractor] = None) -> int:
             print(f"切り出しの料金：${c['cost']:.4f}（{usage.total()}）")
         except Exception:  # noqa: BLE001
             print(f"切り出しのトークン：{usage.total()}")
+    if judge_usage is not None:
+        print(f"LLM の印のトークン：{judge_usage.total()}（{out / 'usage_judge.json'}）")
     print(f"{out / 'report.md'} に書きました（主張 {len(res['claims'])}・話の筋 {len(res['stories'])}）")
     return 0
 

@@ -16,6 +16,8 @@
     python replay_meeting.py <試合> --meeting 2 --repeat 5 --resume runs/replay/<試合>_m2_<時刻>
                                      # 止まった所から続きを回す（ほかの引数は前と同じに。止まったときに打つコマンドが出る）
     python replay_meeting.py <試合> --meeting 1 --fake --free-time 5              # 偽物のモデルで流れだけ確かめる（API なし）
+    python replay_meeting.py <試合> --meeting 1 --repeat 5 --crew-style tips --tips-version 0
+                                     # クルーにだけ tips（戦略のヒント）の版 0 を渡す（インポスターはヒントなしのまま）
 
 - <試合> は history/ のある試合のフォルダ（batch/<名前>/game_<番号>/ や logs/… の試合のフォルダ）か、history/ そのもの。
   試合のフォルダは読むだけで、書き換えない
@@ -627,6 +629,11 @@ def main(argv=None) -> int:
     ap.add_argument("--free-time", type=float, default=120.0, help="議論の時間（秒。本番は 120）")
     ap.add_argument("--max-writers", type=int, default=None,
                     help="同時に発言を作れる人数（省略すると会議サーバーの既定。0 で上限なし＝以前の動き）")
+    ap.add_argument("--crew-style", choices=["minimal", "tips"], default="minimal",
+                    help="クルーに tips（戦略のヒント）を渡すか。インポスターはいつも minimal（ヒントなし）")
+    ap.add_argument("--tips-version", type=int, default=None,
+                    help="tips の何番の版を使うか（省略すると最新。比べるときは固定する。版 0 は手書きの初期の 6 項目）")
+    ap.add_argument("--tips-dir", default=None, help="tips の置き場所（<役職>.json。省略すると brain/tips）")
     ap.add_argument("--fake", action="store_true", help="偽物のモデルで回す（API なし。流れの確認用）")
     ap.add_argument("--env-file", default=None, help="API キーを読む .env（省略すると ../scripts/.env）")
     ap.add_argument("--out", default=None, help="出力のフォルダ（省略すると brain/runs/replay/）")
@@ -664,6 +671,9 @@ def main(argv=None) -> int:
     options = {"floor": "free", "free_time": a.free_time}
     if a.max_writers is not None:
         options["free_max_writers"] = a.max_writers
+    if a.crew_style == "tips":
+        options.update(crew_style="tips", tips_version=a.tips_version,
+                       tips_dir=str(Path(a.tips_dir).resolve()) if a.tips_dir else None)
     notes = {}
     for label, d in variants:
         prompt_render.set_prompts_dir(d)

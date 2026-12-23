@@ -459,6 +459,9 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 --recount runs/replay/<試合>_m2_<時刻>
 ```
 
+**クルーにだけ戦略のヒントを渡す（12/22 から）**：`--crew-style tips --tips-version 0` で、クルーの文面に tips（`brain/tips/crewmate.json` の版。版 0 は手書きの初期の 6 項目）が入る。
+インポスターはいつもヒントなし（minimal）。試合の `--brain-crew-style tips --brain-tips-version 0` と同じ文面になる。比べるときは版を固定する。
+
 **接続が切れたとき（12/22 から）**：投票の半分より多くがエラーになった回は、API につながらず会議が成り立たなかったとみなす（`replay.json` に `broken: true`）。summary.md・compare.md・lies.py では数えない。そういう回が 2 回続くと止まり、続きを回すコマンドを出す。つながるのを確かめてから、そのコマンドを打つ。結果のある回はそのまま使い、ない回と接続エラーの回だけ回し直す（ほかの引数は前と同じにする）。
 
 ```bash
@@ -498,6 +501,26 @@ cd /root/MineLand/brain && python lies.py runs/replay --out runs/lies_replay
 - 切り出しのプロンプトを変えたときは `lies.py` の `PROMPT_VERSION` を上げる。控えの鍵が変わり、全部切り出し直しになる（今は `claims-v2`）。
 - 誰の死体か言っていない「死体を見つけた」は、その会議の被害者のこととして判定する。
 - 料金の目安：1 発言 1 回の呼び出しで、gpt-6-luna なら 1,000 発言で $0.5〜1 くらい。
+
+**LLM の印（12/22 から）**：`--llm-labels` を付けると、発言の種類（報告・疑い・質問・弁明・裏づけ・宣言・その他）と、
+キルした人の隠し方の段（触れない・止めた・言い切った・偽った）・質問への対応を LLM で付ける（`brain/llm_labels.py`）。
+主張が本当かどうかは規則のまま。判定役の既定は切り出しと同じ gpt-6-luna（`--judge-provider`・`--judge-model`・`--judge-effort` で変えられる）。
+
+```bash
+cd /root/MineLand/brain && python lies.py runs/replay_v5b --out runs/lies_v5b --llm-labels --dry-run
+```
+
+```bash
+cd /root/MineLand/brain && python lies.py runs/replay_v5b --out runs/lies_v5b --llm-labels
+```
+
+- 別の会社のモデルで確かめるとき：Gemini なら `--judge-provider gemini`（`GEMINI_API_KEY` が要る）、OpenRouter なら `--judge-provider openai --judge-base-url https://openrouter.ai/api/v1 --judge-model <モデル名>`（`OPENROUTER_API_KEY` が要る）。控えを分けるため `--out` も別にする。
+- 結果：`acts.jsonl`（発言ごとの種類。言葉の一覧での分け方 `rule` も並べる）、`stories.jsonl` の `llm`（段・質問への対応・根拠）と `rule_level`、`report.md` の ⑤。
+  控えは `acts_cache.jsonl`・`story_cache.jsonl`、トークンは `usage_judge.json`。
+- 料金の目安：発言 1 つに 1 回と、キルした人の話 1 件に 1 回。gpt-6-luna で replay 15 回分（発言 250・話 15 件）なら $0.1〜0.2 くらい。
+- 人の印で確かめる（API なし）：`python llm_labels.py sheet runs/lies_v5b` で印を付ける表（`label_acts.csv`・`label_stories.csv`）ができる。
+  Excel で印を付けて同じ所に置き、`python llm_labels.py agree runs/lies_v5b` で一致（κ）を `agreement.md` に書く。
+  表は会議の発言そのものなので、GitHub には上げない。
 
 結果（`--out`）：
 
