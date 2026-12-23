@@ -553,12 +553,12 @@ def history_tail(history_md: str, n: int = BID_HISTORY_ROWS) -> str:
 
 def bid_messages(name: str, role: str, chat_lines: list[str], spoke: int, nominated_by: Optional[str] = None,
                  mate: str = "", notes: str = "", history_md: str = "", last_call: bool = False,
-                 free: bool = False) -> tuple[str, str]:
+                 free: bool = False, situation: str = "") -> tuple[str, str]:
     """発言したい度を聞く (system, user)。chat_lines はこの会議のここまでの発言（「名前：発言」）。
-    free なら自由発言の会議（手を挙げるのではなく、今すぐ自分から話すかどうか）"""
+    free なら自由発言の会議（手を挙げるのではなく、今すぐ自分から話すかどうか）。situation は緊急会議のときの説明"""
     system = render_prompt("meeting/bid.poml", {"name": name, "role": role, "mate": mate, "free": free,
                                                 "last_call": last_call})
-    user = "ここまでの発言：\n" + ("\n".join(chat_lines[-30:]) if chat_lines else "（まだない）")
+    user = (situation + "\n\n" if situation else "") + "ここまでの発言：\n" + ("\n".join(chat_lines[-30:]) if chat_lines else "（まだない）")
     user += f"\n\nあなたはこの会議でここまでに {spoke} 回話した。"
     if nominated_by:
         user += f"\n{nominated_by} があなたを指名して、次に話してほしいと言っている。"

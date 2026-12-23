@@ -239,6 +239,12 @@ def build_folder(log: GameLog, no: int, out: Path) -> None:
         adir.mkdir(parents=True, exist_ok=True)
         sdir.mkdir(parents=True, exist_ok=True)
         recs = [r for r in read_jsonl(log.hist / "system" / p / "history.jsonl") if int(r.get("tick") or 0) <= t]
+        # 緊急会議を開いた人と理由を会議サーバーが読めるように（emergency.py）
+        for fname, keep in (("modules.jsonl", lambda r: r.get("module") == "emergency"), ("track.jsonl", lambda r: True)):
+            rows = [r for r in read_jsonl(log.hist / "system" / p / fname)
+                    if int(r.get("tick") or 0) <= t and keep(r)] if log.meetings[no].trigger == "emergency" else []
+            if rows:
+                (sdir / fname).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
         (sdir / "history.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs),
                                             encoding="utf-8")
         (adir / trust_store.HISTORY_FILE).write_text(render_history(recs), encoding="utf-8")
@@ -277,7 +283,7 @@ def run_once(log: GameLog, no: int, out: Path, model: dict, options: dict, poll:
                 break
             psit = log.situation(k)
             g.meeting_for(ms.MeetingState(run_id=run_id, meeting=k, tick=pm.tick, reporter=psit["reporter"],
-                                          body=psit["body"], chat=[ms.ChatLine(speaker=w, message=x)
+                                          body=psit["body"], dead=psit["dead"], chat=[ms.ChatLine(speaker=w, message=x)
                                                                    for w, x in pm.speeches]))
             if pm.has_result:
                 g.meetings[k - 1].results = [pm.result_text()]
@@ -634,6 +640,8 @@ def main(argv=None) -> int:
     ap.add_argument("--tips-version", type=int, default=None,
                     help="tips の何番の版を使うか（省略すると最新。比べるときは固定する。版 0 は手書きの初期の 6 項目）")
     ap.add_argument("--tips-dir", default=None, help="tips の置き場所（<役職>.json。省略すると brain/tips）")
+    ap.add_argument("--no-emergency", action="store_true",
+                    help="緊急会議の処理（全員への知らせ・開いた人の理由・クルーの進め方）を入れない（12/23 より前と同じ。比べる用）")
     ap.add_argument("--fake", action="store_true", help="偽物のモデルで回す（API なし。流れの確認用）")
     ap.add_argument("--env-file", default=None, help="API キーを読む .env（省略すると ../scripts/.env）")
     ap.add_argument("--out", default=None, help="出力のフォルダ（省略すると brain/runs/replay/）")
@@ -671,6 +679,8 @@ def main(argv=None) -> int:
     options = {"floor": "free", "free_time": a.free_time}
     if a.max_writers is not None:
         options["free_max_writers"] = a.max_writers
+    if a.no_emergency:
+        options["emergency"] = False
     if a.crew_style == "tips":
         options.update(crew_style="tips", tips_version=a.tips_version,
                        tips_dir=str(Path(a.tips_dir).resolve()) if a.tips_dir else None)

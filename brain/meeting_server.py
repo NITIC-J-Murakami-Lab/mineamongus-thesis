@@ -62,6 +62,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import BaseModel, Field
 
 import core
+import emergency
 
 HISTORY_FILE = core.trust_store.HISTORY_FILE      # 記録係が書く行動と目撃の記録（1行1件）
 MEETINGS_FILE = core.trust_store.MEETINGS_FILE    # このサーバーが書く会議の記録（1行1件）
@@ -93,6 +94,7 @@ class GameOptions(BaseModel):
     imposter_style: Literal["minimal", "tips"] = "minimal"
     use_map: bool = True          # /map.md を渡す（全員が知っている情報）
     rules: bool = True            # ルールと今の状況をプロンプトに入れる
+    emergency: bool = True        # 緊急会議なら、そのことと開いた人を全員に知らせ、開いた人に最初に理由を話させる（emergency.py）
     keep_history: bool = True     # 前のターン・前の会議の会話を覚えている
     notify: bool = True           # 前に話してから出た発言をプロンプトで知らせる
     reason_first: bool = False    # 投票で理由を先に書かせる
@@ -292,6 +294,9 @@ class Meeting:
     noms: dict = field(default_factory=dict)      # (話した人, 発言を詰めたもの) → 指名した人（挙手制）
     floor: dict = field(default_factory=dict)     # 挙手制の進み具合（counts・last・nominee・queue・total）
     free: Any = None                              # 自由発言の進み具合（FreeFloor）
+    dead: Optional[set] = None                    # この会議までに死亡が分かった人（まだ聞いていなければ None）
+    emergency: Any = None                         # 緊急会議なら emergency.Emergency（通報の会議なら None）
+    start_tick: Optional[int] = None              # 会議サーバーがこの会議を知った tick
 
 
 class Game:
@@ -353,6 +358,8 @@ class Game:
                     head = f"会議{n}"
                 self.meetings.append(Meeting(no=n, header=head))
             m = self.meetings[no - 1]
+            m.dead = (m.dead or set()) | set(st.dead)
+            self._note_emergency(m, st)
             # 試合側のチャットを正とし、サーバーが返したのにまだチャットに届いていない発言は後ろに残す
             incoming = merge_chat([(c.speaker, c.message) for c in st.chat], self.players)
             seen = {(w, _squash(t)) for w, t in incoming}
@@ -373,6 +380,45 @@ class Game:
             lines += [f"会議{m.no} 結果：{r}" for r in m.results]
             parts.append("\n".join(lines))
         return "\n\n".join(parts) + "\n"
+
+    def _note_emergency(self, m: Meeting, st: MeetingState) -> None:
+        """通報者も死体も分からない会議なら、記録係の記録から緊急会議かを調べる（あとから通報だと分かれば取り消す）"""
+        if not self.opts.emergency:
+            return
+        if m.start_tick is None:
+            m.start_tick = st.tick
+        if st.body or st.reporter:
+            m.emergency = None
+        elif m.emergency is None and st.tick - m.start_tick <= emergency.START_WINDOW_TICKS:
+            try:
+                m.emergency = emergency.find(self.root / "system", self.players, m.start_tick)
+            except Exception as e:  # noqa: BLE001  調べられなくても会議は続ける
+                print(f"[会議{m.no}] 緊急会議かを調べられなかった（{type(e).__name__}: {e}）", flush=True)
+            if m.emergency:
+                who = m.emergency.opener
+                m.header = f"会議{m.no}（tick {m.emergency.tick} 開始。" + (f"{who} が緊急会議を開いた）" if who else "緊急会議）")
+                print(f"[会議{m.no}] 緊急会議（開いた人：{who or '分からない'}。理由：{m.emergency.reason or '分からない'}）",
+                      flush=True)
+
+    def new_dead(self, m: Meeting, st: MeetingState) -> Optional[list[str]]:
+        """前の会議のあとに死亡が分かった人。前の会議の様子を聞いていなければ、死亡者がいないときだけ [] を返す"""
+        dead = {p for p in st.dead if p not in st.ejected}
+        if m.no == 1 or not dead:
+            return sorted(dead)
+        before = self.meetings[m.no - 2].dead
+        return None if before is None else sorted(dead - before)
+
+    def emergency_text(self, name: str, st: MeetingState, guide: bool = True) -> str:
+        """緊急会議なら、その事実（全員に同じ文）と、クルーには進め方。それ以外の会議では空"""
+        no = st.meeting or len(self.meetings)
+        if not 1 <= no <= len(self.meetings) or not self.meetings[no - 1].emergency:
+            return ""
+        m = self.meetings[no - 1]
+        new = self.new_dead(m, st)
+        text = emergency.facts(m.emergency, new, first=no == 1)
+        if guide and self.roles[name] != "imposter":
+            text += emergency.crew_guide(m.emergency, name, new)
+        return text
 
     def sync_meetings(self, name: str) -> None:
         """本人の meetings.log を最新にする（ターンの初めに呼ぶ）"""
@@ -423,6 +469,7 @@ def system_prompt(g: Game, name: str, st: MeetingState, phase: str) -> str:
         dead = [p for p in st.dead if p not in st.ejected]
         ej = {p: core.ROLE_JA.get(r, "役職不明") for p, r in st.ejected.items()}
         rules = core.game_state_text(g.players, g.roles, dead, ej)
+    rules += g.emergency_text(name, st)
     if g.roles[name] == "imposter":
         text = core.imposter_prompt(name, g.teammate(name), g.opts.imposter_style, g.tips_text["imposter"],
                                     g.opts.use_map, rules, trust=g.opts.trust)
@@ -466,6 +513,9 @@ def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[st
             prompt = head
         else:
             prompt = f"会議{m.no}・あなた（{name}）の{turn_no}回目の番です。発言して。"
+        if (phase != "vote" and m.emergency and m.emergency.opener == name
+                and not any(who == name for who, _ in m.chat)):
+            prompt += "\n" + emergency.opener_note(m.emergency)
         if g.opts.notify:
             start = g.last_seen.get((name, m.no), 0)
             new = [(i, who, t) for i, (who, t) in enumerate(m.chat, 1) if i > start and who != name]
@@ -608,6 +658,7 @@ def start_trust(g: Game, st: MeetingState) -> None:
         situation = (f"会議{m.no}が始まった（tick {st.tick}）。"
                      + (f"{st.reporter} が{' ' + st.body_room + ' で' if st.body_room else ''} {st.body} の死体を通報した。"
                         if st.body and st.reporter else (f"{st.reporter} が緊急会議を開いた。" if st.reporter else ""))
+                     + g.emergency_text("", st, guide=False)
                      + (f"ここまでに死亡が分かっている人: {', '.join(dead)}。" if dead else ""))
 
         def ask(p):
@@ -739,9 +790,10 @@ def floor(st: MeetingState) -> FloorResponse:
                  if p in g.roles and p not in g.opts.humans]
         f = m.floor
         if not f:  # この会議の最初の呼び出し。最初の一巡の順番を決める（通報者が先、あとは会議ごとに決まった乱数）
-            rest = sorted(p for p in alive if p != st.reporter)
+            opener = st.reporter or (m.emergency.opener if m.emergency else None)
+            rest = sorted(p for p in alive if p != opener)
             random.Random(f"{g.run_id}:{m.no}").shuffle(rest)
-            order = ([st.reporter] if st.reporter in alive else []) + rest
+            order = ([opener] if opener in alive else []) + rest
             f.update(counts={p: 0 for p in alive}, last=None, nominee=None, nominated_by=None, total=0,
                      queue=order if rules.first_round else [])
         bids, scores, why = {}, {}, ""
@@ -765,7 +817,8 @@ def floor(st: MeetingState) -> FloorResponse:
                     hist = g.agent_dir(p) / HISTORY_FILE
                     history_md = hist.read_text(encoding="utf-8") if hist.exists() else ""
                     system, user = core.bid_messages(p, g.roles[p], lines, f["counts"].get(p, 0), nb, g.teammate(p),
-                                                     notes, history_md=history_md, last_call=last_call)
+                                                     notes, history_md=history_md, last_call=last_call,
+                                                     situation=g.emergency_text(p, st))
                     return p, core.ask_bid(bid_model(g, p, st), system, user)
 
                 with ThreadPoolExecutor(max_workers=max(1, len(cands))) as ex:
@@ -819,6 +872,8 @@ def _floor_done(g: Game, m: Meeting, why: str, t0: float, bids: Optional[dict] =
 # 自由発言（floor = "free"）
 # ──────────────────────────────────────────────
 TICKS_PER_SEC = 20
+OPENER_WAIT_TICKS = 30 * TICKS_PER_SEC   # 緊急会議で、開いた人の最初の発言を待つ上限
+OPENER_TRIES = 2                         # その発言を作れなかったとき、何回まで試すか
 
 
 @dataclass
@@ -843,6 +898,8 @@ class FreeFloor:
     done: bool = False
     reason: str = ""
     ready: bool = False          # 会議の始めの信頼度を聞き終えた
+    ready_tick: Optional[int] = None   # それを試合側が最初に聞きに来た tick
+    opener_tries: int = 0        # 緊急会議を開いた人に、最初の発言を頼んだ回数
     lock: Any = field(default_factory=threading.Lock)
 
 
@@ -855,8 +912,19 @@ def free_log(g: Game, rec: dict) -> None:
         fp.write(json.dumps(dict(time=time.strftime("%H:%M:%S"), **rec), ensure_ascii=False) + "\n")
 
 
-def free_worker(g: Game, m: Meeting, ff: FreeFloor, name: str, st: MeetingState) -> None:
-    """1人分：話したい度を聞き、高ければ発言を作る。作っている間に話が進みすぎたら、その発言は捨てる"""
+def _waiting_opener(m: Meeting, ff: FreeFloor) -> str:
+    """緊急会議で、開いた人がまだ理由を話していなければその人の名前。話した・話せない・待ちすぎたなら空（全員が話せる）"""
+    who = m.emergency.opener if m.emergency else ""
+    if who not in ff.alive or ff.agents[who].posts or any(w == who for w, _ in m.chat):
+        return ""
+    if ff.ready_tick is not None and ff.tick - ff.ready_tick >= OPENER_WAIT_TICKS:
+        return ""
+    return who if ff.opener_tries < OPENER_TRIES or ff.agents[who].busy else ""
+
+
+def free_worker(g: Game, m: Meeting, ff: FreeFloor, name: str, st: MeetingState, opening: bool = False) -> None:
+    """1人分：話したい度を聞き、高ければ発言を作る。作っている間に話が進みすぎたら、その発言は捨てる。
+    opening は緊急会議を開いた人の最初の発言（話したい度は聞かず、捨てない）"""
     a = ff.agents[name]
     t0 = time.time()
     writing = False
@@ -869,8 +937,9 @@ def free_worker(g: Game, m: Meeting, ff: FreeFloor, name: str, st: MeetingState)
         hist = g.agent_dir(name) / HISTORY_FILE
         history_md = hist.read_text(encoding="utf-8") if hist.exists() else ""
         system, user = core.bid_messages(name, g.roles[name], lines, a.posts, None, g.teammate(name), notes,
-                                         history_md=history_md, free=True)
-        want, why, bid_sec = core.ask_bid(bid_model(g, name, st), system, user)
+                                         history_md=history_md, free=True, situation=g.emergency_text(name, st))
+        want, why, bid_sec = ((10, "緊急会議を開いた理由を話す", 0.0) if opening else
+                              core.ask_bid(bid_model(g, name, st), system, user))
         if want is None or want < g.opts.free_threshold or ff.done:
             with ff.lock:
                 a.seen, a.passed = seen, True
@@ -898,7 +967,7 @@ def free_worker(g: Game, m: Meeting, ff: FreeFloor, name: str, st: MeetingState)
         text = cap_speech(r["speech"]) if r["speech"] else ""
         with g.lock:
             moved = _others(m, name) - seen
-        stale = g.opts.free_stale > 0 and moved >= g.opts.free_stale
+        stale = not opening and g.opts.free_stale > 0 and moved >= g.opts.free_stale
         if not text or stale or ff.done:
             why_drop = "発言なし" if not text else ("時間切れ" if ff.done else f"作っている間に {moved} 件の発言があった")
             if text:
@@ -1008,10 +1077,19 @@ def free(st: MeetingState) -> FreeResponse:
                 and any(ff.agents[p].passed for p in ff.alive)):
             ff.done, ff.reason = True, "全員が今は言うことがないと決めた"
         start = []
+        if ff.ready and ff.ready_tick is None:
+            ff.ready_tick = ff.tick
+        opener = _waiting_opener(m, ff)
         full = bool(g.opts.free_max_writers) and ff.writers >= g.opts.free_max_writers
         if not ff.done and ff.ready and not full:
-            for p in ff.alive:
+            for p in ([opener] if opener else ff.alive):
                 a = ff.agents[p]
+                if opener:   # 緊急会議：開いた人が理由を話すまで、ほかの人は待つ
+                    if not a.busy:
+                        a.busy = True
+                        ff.opener_tries += 1
+                        start.append(p)
+                    continue
                 cool = a.last_post is not None and ff.tick - a.last_post < ff.cooldown
                 if not a.busy and not cool and a.seen < others[p]:
                     a.busy = True
@@ -1025,7 +1103,7 @@ def free(st: MeetingState) -> FreeResponse:
                             left_sec=max(0.0, (ff.deadline - ff.tick) / TICKS_PER_SEC),
                             thinking=sorted(p for p in ff.alive if ff.agents[p].busy), preparing=not ff.ready)
     for p in start:
-        threading.Thread(target=free_worker, args=(g, m, ff, p, st), daemon=True).start()
+        threading.Thread(target=free_worker, args=(g, m, ff, p, st, bool(opener)), daemon=True).start()
     return resp
 
 
