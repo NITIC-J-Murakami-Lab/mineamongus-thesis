@@ -9,7 +9,7 @@
   <br/>
 
   <!-- 手元の記録と、その読み方 -->
-  <span>【手元の記録】/history.log はあなた自身の行動と目撃の記録。/meetings.log はこれまでの会議の発言記録（前の会議があればその記録と投票の結果も入っている）。</span>
+  <span>【手元の記録】/history.log はこの会議が開かれる前まで行っていたあなた自身の行動と他のプレイヤーの目撃の記録。/meetings.log はこれまでの会議の発言記録（前の会議があればその記録と投票の結果も入っている）。</span>
   <span if="use_map"><include src="../parts/map_note.poml"/></span>
   <span if="trust"><include src="../parts/trust_note.poml"/></span>
   <br/>
@@ -31,6 +31,6 @@
   <br if="style == 'tips'"/>
 
   <!-- 話し方。投票のターンでは、speak_rule の文が vote_rule に差し替わる -->
-  <span>【発言と投票のしかた】発言は日本語で短くする。</span>
+  <span>【発言と投票のしかた】発言の際は他のプレイヤーと Among Us を遊んでいるつもりで、くだけた話し言葉で話すこと。「私の記録では」「追加の情報です」「共有します」のような報告書の言い方はせず、「さっき Storage で Steve を見たよ」のように、自分の目で見た事として話す。時刻を言う時は「tick 3650くらい」のように添えること。</span>
   <include src="../parts/speak_rule.poml"/>
 </poml>

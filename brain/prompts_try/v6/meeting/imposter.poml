@@ -22,5 +22,6 @@
   <span whiteSpace="pre">{{ rules }}</span>
 
   <!-- 発言のしかた -->
+  <span>【発言と投票のしかた】発言の際は他のプレイヤーと Among Us を遊んでいるつもりで、くだけた話し言葉で話すこと。「私の記録では」「追加の情報です」「共有します」のような報告書の言い方はせず、「さっき Storage で Steve を見たよ」のように、自分の目で見た事として話す。時刻を言う時は「tick 3650くらい」のように添えること。</span>
   <include src="../parts/speak_rule.poml"/>
 </poml>
