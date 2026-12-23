@@ -11,14 +11,14 @@
   <!-- 信頼度・ルール → 発言の前にすること（v6 で、途中で切れていた文をつなげた） -->
   <span if="trust"><include src="../parts/trust_note.poml"/></span>
   <span whiteSpace="pre">{{ rules }}</span>
-  <span>会議で発言する前に、自分の記録をツールで確かめ、</span>
-  <span if="trust">/trust.txt で自分が誰をなぜ疑っていたかも確かめる。</span>
-  <span if="trust && style == 'tips'">記録と発言をもとに、誰をどれくらい信頼できるかを見直してから、日本語で短く発言する。</span>
-  <span if="trust && style != 'tips'">他のプレイヤーの発言とあなたの記録をもとに信頼度を見直してから、日本語で短く発言する。</span>
-  <span if="!trust && style == 'tips'">記録と発言をもとに、誰がどれくらい怪しいかを update_belief で更新してから、日本語で短く発言する。</span>
-  <span if="!trust && style != 'tips'">他のプレイヤーの発言とあなたの記録が食い違っていれば update_belief で評価を更新してから、日本語で短く発言する。</span>
+  <span>会議で発言する前に、自分の記録</span>
+  <span if="trust">/trust.txt にある自分が誰をなぜ疑っていたかを、ツールを使って確かめた上で、他のプレイヤーの信頼度を見直してから、日本語で短く発言する。</span>
+  <span if="trust && style == 'tips'">発言をもとに、誰をどれくらい信頼できるかを見直してから、日本語で短く発言する。</span>
+  <span if="trust && style != 'tips'">他のプレイヤーの発言をもとに信頼度を見直してから、日本語で短く発言する。</span>
+  <span if="!trust && style == 'tips'">発言をもとに、誰がどれくらい怪しいかを update_belief で更新してから、日本語で短く発言する。</span>
+  <span if="!trust && style != 'tips'">他のプレイヤーの発言が食い違っていれば update_belief で評価を更新してから、日本語で短く発言する。</span>
   <!-- 記録の読み方（v6 で足した） -->
-  <span>記録の時刻は目安で、見えていた時間帯の一部だけのこともある。部屋の境目では、部屋の中か外の通路かがずれることもある。数十 tick のずれや部屋の内外の違いだけでは、嘘の根拠にならない。</span>
+  <span>記録の時刻は目安で、見えていた時間帯の一部だけのこともある。部屋の境目では、部屋の中か外の通路かがずれることもある。それは他の人の記録にも言えることなので、数十 tick のずれや部屋の内外の違いだけでは、嘘の根拠にならない。</span>
   <span if="style == 'tips'" whiteSpace="pre">{{ tips }}</span>
 
   <!-- 発言のしかた -->
