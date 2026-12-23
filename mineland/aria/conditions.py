@@ -64,6 +64,8 @@ ITEMS: Tuple[Item, ...] = (
          "探索中のマップの説明（部屋の座標・つながり。人間はマップが見え、会議では map.md を渡している）"),
     Item("no_room_memory", ("--no-room-memory",), (True, True, False, False), "②",
          "探索中に自分が最近いた部屋（直近 5 部屋と出てからの秒。人間は自分の足取りを覚えている）"),
+    Item("official_emergency", ("--official-emergency",), (True, True, False, False), "②",
+         "緊急会議を開く判断（自分の信頼度・前の会議・自分の記録も見る。信頼度が大きく下がったときも考える。1 人 1 回まで）"),
     Item("kill_style", ("--kill-style",), ("vlm", "vlm", "hunt", "hunt"), "②",
          "キルを 1 つの JS で（追って振り向き、目撃者がいなければキル。決まりは公式と同じで、考え直さずに続けて動く）"),
     # ③ 戦略の追加

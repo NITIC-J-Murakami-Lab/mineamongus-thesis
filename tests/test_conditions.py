@@ -25,7 +25,7 @@ def groups_on(rows):
 
 
 @pytest.mark.parametrize("cond,want", [
-    ("official", (0, 0, 0)), ("fixed", (6, 0, 0)), ("parity", (6, 8, 0)), ("full", (6, 8, 5))])
+    ("official", (0, 0, 0)), ("fixed", (6, 0, 0)), ("parity", (6, 9, 0)), ("full", (6, 9, 5))])
 def test_each_condition_turns_on_its_groups(cond, want):
     a = fresh()
     rows = cd.apply(a, cond, [])

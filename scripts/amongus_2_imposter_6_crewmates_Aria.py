@@ -202,6 +202,9 @@ def parse_arguments():
     parser.add_argument("--official-surveillance", action="store_true", default=False,
                         help="見張りの向きを公式のまま（後ろを向いた後、前を見ずにもう一度後ろを見る）。"
                              "mineland/aria/surveillance_fix.py を参照")
+    parser.add_argument("--official-emergency", action="store_true", default=False,
+                        help="緊急会議を開くかの判断を公式のまま（見回して何か目に留まったときだけ、画面を見て決める）にする。"
+                             "mineland/aria/emergency_call.py を参照")
     parser.add_argument("--no-glance", action="store_true", default=False,
                         help="クルーが立ち止まっている間（タスク中など）に時々振り返る見回しをやめる（公式は一方を向いたまま）。"
                              "mineland/aria/crew_watch.py を参照")
@@ -904,6 +907,16 @@ if surveillance_fix.install(enable=not args.official_surveillance):
                                else "見張りは後ろを見てから元の向きに戻って前を見る"))
 else:
     print("[Surveillance] 警告：見張りの向きの表（_SCAN_DIRS）が想定と違うので触らなかった")
+
+# ── 緊急会議を開く判断（mineland/aria/emergency_call.py） ──
+if not args.official_emergency and not args.wander:
+    from mineland.aria import emergency_call
+    _ec = emergency_call.install(agents[:active_agents], history_dir)
+    print(f"[Emergency] {', '.join(_ec)}：緊急会議を開くかを、自分の信頼度・前の会議・自分の記録も見て決める"
+          "（信頼度が大きく下がったときも考える。1 人 1 回まで）" if _ec else
+          "[Emergency] 警告：公式の緊急会議の判断が想定と違うので触らなかった")
+else:
+    print("[Emergency] 緊急会議を開く判断は公式のまま")
 
 # ── クルーの警戒：見回しと、つけられていることへの気づき（mineland/aria/crew_watch.py） ──
 if not args.wander and not (args.no_glance and args.no_follow_watch):

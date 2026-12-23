@@ -99,7 +99,8 @@ def crew_guide(em: Emergency, name: str, new_dead: Optional[list[str]]) -> str:
                 "もう話していれば、はっきりしないところを聞き、同じことは繰り返し聞かない。")
     if new_dead is not None and not new_dead:
         text += ("新しいキルがないので、全員の居場所を順に確かめても手がかりになりにくい。"
-                 "開いた人の話を確かめ、誰かがインポスターだというはっきりした目撃がなければ、追放せず skip に投票する。")
+                 "開いた理由が前の会議のキルや疑いのことなら、その続きを話し合う。"
+                 "理由にはっきりした根拠がなければ、追放せず skip に投票する。")
     return text
 
 
