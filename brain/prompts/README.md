@@ -22,6 +22,9 @@ brain/prompts/
     imposter.poml      同（インポスター）
     bid.poml           話したい度を聞く呼び出しの system
     trust_start.poml   会議の始めに信頼度を見直させる呼び出しの system
+  qa/                  質疑型の会議（--floor qa）の文（下の「質疑型の文」）
+    rule.poml  opening.poml  testimony.poml  ask.poml  answer.poml  summary.poml
+    bid.poml  bid_state.poml
   parts/               何か所かで使う部品（<include src="../parts/○○.poml"/> で差し込む）
     speak_rule.poml  vote_rule.poml  vote_anytime_rule.poml  free_rule.poml
     floor_rule.poml  debrief_rule.poml  map_note.poml  trust_note.poml
@@ -29,9 +32,31 @@ brain/prompts/
 
 system にするか user にするかは Python 側（`render` を呼ぶ側）が決める。`.poml` には文章だけを書く。
 
-user のメッセージ（Bid の「ここまでの発言」と記録、ターンの呼びかけ「会議1・あなたの2回目の番です」など）は
+質疑型の文（`qa/`）のほかは、user のメッセージ（Bid の「ここまでの発言」と記録、ターンの呼びかけ「会議1・あなたの2回目の番です」など）は
 POML にしない。中身のほとんどが毎回変わるデータ（発言・記録）で、使い回しが効かず、
 呼ぶたびに展開の 0.7 秒が `--realtime` の会議に足されるため。これらは今までどおり core.py / meeting_server.py で組み立てる。
+
+## 質疑型の文（`qa/`）
+
+| ファイル | いつ使うか | 値 |
+|---|---|---|
+| `rule.poml` | 発言の番の system の最後（会議の進め方） | なし |
+| `opening.poml` | 緊急会議を開いた人が、最初に理由を話す番 | `no`、`name` |
+| `testimony.poml` | 証言の番 | `no`、`name`、`body`（死体の名前。緊急会議なら空） |
+| `ask.poml` | 質疑で自分の番が来たとき | `no`、`name`、`cycle`、`cycles`、`questions`（質問の一覧。なければ空） |
+| `answer.poml` | 名指しで質問されたとき | `no`、`name`、`asker`、`question` |
+| `summary.poml` | 総括の番 | `no`、`name`、`left`（あとに話す人の数） |
+| `bid.poml` | 話したい度を聞く system に足す文 | `topics`（質問の種類） |
+| `bid_state.poml` | 話したい度を聞く user に足す、今の状況 | `cycle`、`cycles`、`slots`、`targets`、`questions` |
+
+- **直したら会議サーバーを立て直す必要はない**（次の番から新しい文になる）。ただし、試合やリプレイの途中では直さない。
+- 改行は `<br/>` で入れる。値（質問の文など）の中の改行はそのまま残る。
+- `if` で見られるのは、値が空かどうかだけ（`if="body"`・`if="!questions"`）。`left == 0` のような比べ方はできない
+  （値の代わりに目印を入れて 1 回だけ展開し、あとから値を差し込むため。`render_fill`）。
+- `bid.poml` の `"want"`・`"reason"`・`"to"`・`"topic"` は、プログラムが読む名前なので変えない。
+- 版の印は別に数える（`prompt_render.qa_hash()`。`prompts.json` の `qa_version`）。`qa/` を直しても、ほかの文の版の印は変わらない。
+- **試し版で変えたいとき**は、変えたいファイルだけを `prompts_try/<版>/qa/` に置く。ないファイルは、ここ（`brain/prompts/qa/`）のものが使われる。
+- 質問の種類（`TOPICS`）は `brain/qa_floor.py`、speak ツールの項目の説明は `brain/core.py` の `make_qa_speak` にある。
 
 ## 試しに展開する
 
@@ -43,6 +68,7 @@ python prompt_render.py parts/speak_rule.poml                 # 展開して、�
 python prompt_render.py meeting/crewmate.poml --trust --map   # 本番は --trust あり・--tips なし
 python prompt_render.py meeting/bid.poml --imposter --last-call  # 話したい度（本番は自由発言。--raise-hand で挙手制）
 python prompt_render.py meeting/crewmate.poml --set name=Ethan --no-compare   # 値を変えて見るだけ
+python prompt_render.py qa/ask.poml                           # 質疑型の文（--set body= や --set questions= で空のとき）
 python prompt_render.py --check                               # 書いたものを全部の組み合わせで比べる
 python prompt_render.py --update-golden                       # 文面をわざと変えたあと、決めてある文面を書き直す
 ```
@@ -50,7 +76,7 @@ python prompt_render.py --update-golden                       # 文面をわざ�
 出力では、半角空白を `␣`、改行を `⏎` で表す。決めてある文面と違えば、ずれている所が
 `位置 N（…前の文）：今「…」 → POML「…」` の形で出る。
 
-**決めてある文面**は `brain/tests/prompts_golden.json`（テンプレート × 組み合わせごとの完成形。50 件）。
+**決めてある文面**は `brain/tests/prompts_golden.json`（テンプレート × 組み合わせごとの完成形）。
 最初は POML に移す前の core.py の文面を書き出したもので、テスト（`brain/tests/test_prompt_render.py`）が
 テンプレートの出力と 1 文字ずつ比べる。文面をわざと変えたら `--update-golden` で書き直し、一緒にコミットする
 （git の差分に、どの組み合わせの文面がどう変わったかが出る）。
@@ -117,4 +143,4 @@ python prompt_render.py --update-golden                       # 文面をわざ�
 
 ## 版
 
-`prompt_render.prompts_hash()` がこのフォルダ全体のハッシュを返す。中身が 1 文字でも変われば変わる。
+`prompt_render.prompts_hash()` がこのフォルダ全体（`qa/` を除く）のハッシュを返す。中身が 1 文字でも変われば変わる。

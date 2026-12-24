@@ -83,6 +83,29 @@ def test_cache_and_rebuild_after_edit(tmp_path, monkeypatch):
     assert len(calls) == 2                      # 書き換えたら作り直す
 
 
+def test_render_fill_puts_values_as_they_are(tmp_path, monkeypatch):
+    write(tmp_path, "qa/x.poml", '<poml><span>{{ name }}：</span><span if="q">「{{ q }}」</span><span if="!q">なし</span></poml>')
+    monkeypatch.setattr(pr, "PROMPTS_DIR", tmp_path)
+    calls, real = [], pr._run_poml
+    monkeypatch.setattr(pr, "_run_poml", lambda *a: calls.append(1) or real(*a))
+    assert pr.render_fill("qa/x.poml", {"name": "Noah", "q": "一\n{{ 二 }}\ue000name\ue001"}) == "Noah：「一\n{{ 二 }}\ue000name\ue001」"
+    assert pr.render_fill("qa/x.poml", {"name": "James", "q": "三"}) == "James：「三」" and len(calls) == 1   # 展開は 1 回
+    assert pr.render_fill("qa/x.poml", {"name": "James", "q": ""}) == "James：なし"
+    write(tmp_path, "qa/x.poml", "<poml>{{ nam }}</poml>")
+    with pytest.raises(pr.PromptError, match="nam is not defined"):
+        pr.render_fill("qa/x.poml", {"name": "Noah"})
+
+
+def test_qa_texts_fall_back_and_have_their_own_version(tmp_path, monkeypatch):
+    write(tmp_path, "meeting/a.poml", "<poml>A</poml>")
+    monkeypatch.setattr(pr, "PROMPTS_DIR", tmp_path)
+    h, q = pr.prompts_hash(), pr.qa_hash()
+    assert pr.find_template("qa/ask.poml")[0] == pr.DEFAULT_PROMPTS_DIR      # 試し版にないものは brain/prompts/
+    write(tmp_path, "qa/ask.poml", "<poml>試し版の質疑</poml>")
+    assert pr.render_fill("qa/ask.poml", {"no": 1}) == "試し版の質疑"
+    assert pr.prompts_hash() == h and pr.qa_hash() != q                      # qa/ を変えても、ほかの文の版は変わらない
+
+
 def test_templates_match_current_text():
     """brain/prompts/ のテンプレートが、どの組み合わせでも今の文面（core.py）と 1 文字も違わない"""
     pytest.importorskip("deepagents")

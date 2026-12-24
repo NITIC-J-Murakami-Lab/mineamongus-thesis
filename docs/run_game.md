@@ -492,6 +492,7 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 試合では、いつものコマンドの `--floor free` を `--floor qa` に変える（会議サーバーは立て直しておく）。変えられる設定：`--qa-cycles`（3）、
 `--qa-speakers`（0 = 半数）、`--qa-max-per-player`（2）、`--qa-threshold`（5）。人間が参加する試合では使えない。
 デモでは `replay_meeting.py` に `--floor qa` を付ける（省略すると自由発言）。
+AI に渡す文は `brain/prompts/qa/` の `.poml` にある（直し方は `brain/prompts/README.md` の「質疑型の文」）。
 記録は `system/brain/qa.jsonl`（質問と回答の組、パスと理由、話したい度、宣言した投票先と実際の票）。デモの `summary.md` には集計も出る。
 
 **会議の費用の節約（12/23 から。試合もデモも）**：会議の形と文面の版（ハッシュ）は変えずに、呼び出しを減らす。

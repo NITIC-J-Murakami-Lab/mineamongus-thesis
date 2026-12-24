@@ -70,14 +70,48 @@ def flatten(src: str) -> str:
     return "".join(line.strip() for line in src.splitlines())
 
 
-def prompts_hash(root: Optional[Path] = None) -> str:
-    """プロンプトのフォルダ全体の版（中身が 1 文字でも変われば変わる）。試合の記録に残す"""
-    root = Path(root or PROMPTS_DIR)
+QA_DIR = "qa"      # 質疑型の会議の文（qa/*.poml）。版は別に数える（qa_hash）
+
+
+def _hash(files: list) -> str:
     h = hashlib.sha1()
-    for p in sorted(Path(root).rglob("*")):
-        if p.is_file() and p.suffix in PROMPT_SUFFIXES:
-            h.update(p.relative_to(root).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
+    for name, p in files:
+        h.update(name.encode() + b"\0" + p.read_bytes() + b"\0")
     return h.hexdigest()[:12]
+
+
+def prompts_hash(root: Optional[Path] = None, *, qa: bool = False) -> str:
+    """プロンプトのフォルダ全体の版（中身が 1 文字でも変われば変わる）。試合の記録に残す。
+    質疑型の文（qa/）は数えない（質疑型を使わない会議の版が変わらないように。そちらは qa_hash）。qa=True なら数える"""
+    root = Path(root or PROMPTS_DIR)
+    return _hash([(p.relative_to(root).as_posix(), p) for p in sorted(root.rglob("*"))
+                  if p.is_file() and p.suffix in PROMPT_SUFFIXES
+                  and (qa or p.relative_to(root).parts[0] != QA_DIR)])
+
+
+def find_template(name: str) -> tuple[Path, Path]:
+    """(フォルダ, ファイル)。今のプロンプトのフォルダになければ brain/prompts/ のものを使う
+    （qa/ がない試し版でも質疑型の会議ができるように）"""
+    for root in (PROMPTS_DIR, DEFAULT_PROMPTS_DIR):
+        if (root / name).is_file():
+            return root, root / name
+    raise PromptError(f"テンプレートがない: {PROMPTS_DIR / name}（{DEFAULT_PROMPTS_DIR} にもない）")
+
+
+def qa_hash() -> str:
+    """質疑型の会議で実際に使う文の版（試し版にあるものはそちら、ないものは brain/prompts/qa/）"""
+    names = {p.name for root in (PROMPTS_DIR, DEFAULT_PROMPTS_DIR) for p in (root / QA_DIR).glob("*.poml")}
+    return _hash([(n, find_template(f"{QA_DIR}/{n}")[1]) for n in sorted(names)])
+
+
+def render_fill(name: str, context: Optional[dict] = None) -> str:
+    """値が毎回変わるテンプレート用。値の代わりに目印を入れて 1 回だけ展開し、目印をあとから値に置き換える
+    （展開は 1 回 0.7 秒ほどかかるので、名前や質問の文が変わるたびに展開し直さないため）。
+    値の中の改行や {{ }} はそのまま残る。テンプレートの中の if では、値が空かどうかだけを見られる"""
+    ctx = dict(context or {})
+    marks = {k: (v if isinstance(v, bool) or v in ("", None) else f"\ue000{k}\ue001") for k, v in ctx.items()}
+    text = render(name, marks, root=find_template(name)[0])
+    return re.sub("\ue000(\\w+)\ue001", lambda m: str(ctx[m.group(1)]), text)
 
 
 _cache: dict = {}
@@ -112,7 +146,7 @@ def render(name: str, context: Optional[dict] = None, *, root: Optional[Path] = 
     if not path.is_file():
         raise PromptError(f"テンプレートがない: {path}")
     ctx = dict(context or {})
-    version = prompts_hash(root)
+    version = prompts_hash(root, qa=True)
     key = (str(root.resolve()), name, version,
            json.dumps(ctx, sort_keys=True, ensure_ascii=False, default=str))
     if cache:
@@ -196,6 +230,18 @@ def _call_ctx(core, opts: dict) -> dict:
             "free": opts["free"], "last_call": opts["last_call"], "trust_rule": core.trust_store.TRUST_RULE}
 
 
+def _qa_ctx(name: str) -> Callable:
+    def make(core, opts: dict) -> dict:
+        import qa_floor  # noqa: PLC0415
+        vals = {"no": 2, "name": "Noah", "body": "James" if opts["body"] else "", "cycle": 2, "cycles": 3, "slots": 3,
+                "left": 4, "asker": "Olivia", "question": "Noah、James を最後に見たのはいつ？", "topics": "／".join(qa_floor.TOPICS),
+                "targets": "Jason, Ethan, Olivia",
+                "questions": "・Jason → Noah（目撃）「誰を見た？」：回答あり\n・Olivia → Ethan（居場所・移動）「どこにいた？」：回答あり"
+                if opts["questions"] else ""}
+        return {k: vals[k] for k in qa_floor.TEMPLATES[name]}
+    return make
+
+
 SYSTEM_AXES = ("style", "use_map", "trust", "rules")
 # テンプレート → (core と組み合わせから見本の値を作る関数, 組み合わせを変える項目)
 PREVIEWS: dict[str, tuple[Callable, tuple]] = {
@@ -208,11 +254,15 @@ PREVIEWS: dict[str, tuple[Callable, tuple]] = {
                          ("role", "free", "last_call")),
     "meeting/trust_start.poml": (lambda core, opts: {k: v for k, v in _call_ctx(core, opts).items()
                                                      if k not in ("free", "last_call")}, ("role",)),
+    **{f"qa/{n}.poml": (_qa_ctx(n), axes) for n, axes in (
+        ("rule", ()), ("opening", ()), ("testimony", ("body",)), ("ask", ("questions",)), ("answer", ()),
+        ("summary", ()), ("bid", ()), ("bid_state", ("questions",)))},
 }
 AXIS_VALUES = {"style": ("minimal", "tips"), "use_map": (False, True), "trust": (False, True), "rules": (False, True),
-               "role": ("crewmate", "imposter"), "free": (False, True), "last_call": (False, True)}
+               "role": ("crewmate", "imposter"), "free": (False, True), "last_call": (False, True),
+               "body": (False, True), "questions": (False, True)}
 DEFAULT_OPTS = {"style": "minimal", "use_map": False, "trust": False, "rules": False, "role": "crewmate",
-                "free": True, "last_call": False}
+                "free": True, "last_call": False, "body": True, "questions": True}
 
 
 def _entry(name: str):
@@ -262,7 +312,7 @@ def preview(name: str, opts: dict, extra: dict, compare: bool) -> bool:
     entry = _entry(name)
     ctx = entry[0](_core(), opts) if entry else {}
     ctx.update(extra)
-    got = render(name, ctx, cache=False)
+    got = render_fill(name, ctx) if name.startswith(QA_DIR + "/") else render(name, ctx, cache=False)
     print(f"── 渡した値：{json.dumps({k: (v if len(str(v)) < 40 else str(v)[:40] + '…') for k, v in ctx.items()}, ensure_ascii=False)}")
     print("── POML の出力（␣ は半角空白、⏎ は改行）")
     print(show(got))
@@ -289,7 +339,7 @@ def _all_renders():
         for combo in itertools.product(*(AXIS_VALUES[a] for a in axes)):
             opts = {**DEFAULT_OPTS, **dict(zip(axes, combo))}
             try:
-                got = render(name, fn(core, opts))
+                got = (render_fill if name.startswith(QA_DIR + "/") else render)(name, fn(core, opts))
             except PromptError as e:
                 got = e
             yield name, opts, golden_key(name, axes, opts), got

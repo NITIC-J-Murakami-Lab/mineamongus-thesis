@@ -64,6 +64,7 @@ from pydantic import BaseModel, Field
 
 import core
 import emergency
+import prompt_render
 import qa_floor
 
 HISTORY_FILE = core.trust_store.HISTORY_FILE      # 記録係が書く行動と目撃の記録（1行1件）
@@ -359,6 +360,7 @@ class Game:
         # この試合で使ったプロンプトの版（brain/prompts/ の中身のハッシュ。文面を変えた試合と変える前の試合を見分ける）
         (self.root / "system" / "brain" / "prompts.json").write_text(json.dumps(
             {"version": core.prompts_hash(), "dir": str(core.prompts_dir()),
+             **({"qa_version": prompt_render.qa_hash()} if self.opts.floor == "qa" else {}),
              "files": sorted(p.relative_to(core.prompts_dir()).as_posix() for p in core.prompts_dir().rglob("*.poml"))},
             ensure_ascii=False, indent=1), encoding="utf-8")
         for n in self.players:
@@ -515,7 +517,7 @@ def system_prompt(g: Game, name: str, st: MeetingState, phase: str) -> str:
     if g.opts.floor == "bid":
         return text + core.FLOOR_RULE
     if g.opts.floor == "qa":
-        return text + "\n" + qa_floor.QA_RULE
+        return text + "\n" + qa_floor.text("rule")
     return text + core.FREE_RULE if g.opts.floor == "free" else text
 
 
@@ -806,6 +808,8 @@ def game_start(req: StartRequest) -> dict:
     global LAST_MODEL
     if req.model is not None:
         LAST_MODEL = req.model
+    if g.opts.floor == "qa":
+        threading.Thread(target=_warm_qa, daemon=True).start()
     print(f"[試合開始] {req.run_id}：{', '.join(f'{p.name}（{p.role}）' for p in req.players)} ／ "
           f"モデル {'偽物' if FAKE else (g.model.name or '指定なし')}（考える量 {g.model.effort or 'モデルの既定'}、"
           f"話したい度は {bid_spec(g.model, g.opts.bid_effort).effort or 'モデルの既定'}） ／ 記録 {g.root}", flush=True)
@@ -874,6 +878,15 @@ def bid_spec(spec: ModelSpec, effort: Optional[str]) -> ModelSpec:
             or not re.match(r"(gpt-[5-9]|o\d)", spec.name or "")):
         return spec
     return spec.model_copy(update={"effort": effort})
+
+
+def _warm_qa() -> None:
+    """質疑型の文を試合の始めに展開しておく。書き間違いがあれば、会議の前に画面で分かる"""
+    try:
+        qa_floor.warm()
+        print(f"[質疑型] 文の版 {prompt_render.qa_hash()}（brain/prompts/qa/）を読み込んだ", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"!! [質疑型] brain/prompts/qa/ の文を展開できない。直して会議サーバーを立て直す：{e}", flush=True)
 
 
 @app.post("/meeting/floor", response_model=FloorResponse)
@@ -996,7 +1009,9 @@ def _qa_bids(g: Game, m: Meeting, st: MeetingState, alive: list[str], slots: int
         system, user = core.bid_messages(p, g.roles[p], lines, sum(1 for w, _ in m.chat if w == p), None, g.teammate(p),
                                          notes, history_md=hist.read_text(encoding="utf-8") if hist.exists() else "",
                                          situation=g.emergency_text(p, st))
-        more = qa_floor.bid_extra(q, g.opts.qa_cycles, slots, targets)
+        more = ("\n" + qa_floor.text("bid", topics="／".join(qa_floor.TOPICS)),
+                "\n\n" + qa_floor.text("bid_state", cycle=q.cycle, cycles=g.opts.qa_cycles, slots=slots,
+                                       targets=", ".join(targets), questions=qa_floor.questions_text(q.questions)))
         raw = {}
 
         class Keep:      # ask_bid は話したい度と理由だけを返すので、元の返事を取っておいて相手と種類を読む
@@ -1049,7 +1064,7 @@ def qa_next(g: Game, st: MeetingState, t0: float) -> FloorResponse:
         # 0. 緊急会議を開いた人の理由
         if q.opener:
             who, q.opener = q.opener, ""
-            r = turn(who, "testimony", qa_floor.head_opening(m.no, who))
+            r = turn(who, "testimony", qa_floor.text("opening", no=m.no, name=who))
             qa_log(g, m, kind="opening", who=who, text=r["speech"], sec=round(r["elapsed"], 2), error=r["error"])
             if r["speech"]:
                 q.order = [p for p in q.order if p != who]
@@ -1062,7 +1077,7 @@ def qa_next(g: Game, st: MeetingState, t0: float) -> FloorResponse:
                 who_all = [p for p in q.order if p in alive]
                 q.order = []
                 with ThreadPoolExecutor(max_workers=max(1, len(who_all))) as ex:
-                    rs = list(ex.map(lambda p: turn(p, "testimony", qa_floor.head_testimony(m.no, p, st.body or ""),
+                    rs = list(ex.map(lambda p: turn(p, "testimony", qa_floor.text("testimony", no=m.no, name=p, body=st.body or ""),
                                                     commit=False), who_all))
                 q.outbox = list(zip(who_all, rs))
             while q.outbox:
@@ -1083,7 +1098,7 @@ def qa_next(g: Game, st: MeetingState, t0: float) -> FloorResponse:
             ask, q.pending = q.pending, None
             who = ask["to"]
             if who in alive:
-                r = turn(who, "answer", qa_floor.head_answer(m.no, who, ask))
+                r = turn(who, "answer", qa_floor.text("answer", no=m.no, name=who, asker=ask["who"], question=ask["text"]))
                 qa_log(g, m, kind="answer", cycle=q.cycle, who=who, to=ask["who"], question=ask["no"], text=r["speech"],
                        sec=round(r["elapsed"], 2), error=r["error"])
                 if r["speech"]:
@@ -1115,7 +1130,8 @@ def qa_next(g: Game, st: MeetingState, t0: float) -> FloorResponse:
                     end_qa("番が来た全員が話さなかった")
                 continue
             who = q.cands.pop(0)
-            r = turn(who, "ask", qa_floor.head_ask(m.no, who, q, o.qa_cycles))
+            r = turn(who, "ask", qa_floor.text(
+                "ask", no=m.no, name=who, cycle=q.cycle, cycles=o.qa_cycles, questions=qa_floor.questions_text(q.questions)))
             meta, bid = r["qa"], q.bids.get(who, {})
             rec = dict(kind="ask", cycle=q.cycle, who=who, act=meta.get("act") or "error", to=meta.get("to", ""),
                        topic=meta.get("topic", ""), text=r["speech"], want=bid.get("want"),
@@ -1147,7 +1163,7 @@ def qa_next(g: Game, st: MeetingState, t0: float) -> FloorResponse:
             q.summary = [p for p in q.summary if p in alive]
             if q.summary:
                 who = q.summary.pop(0)
-                r = turn(who, "summary", qa_floor.head_summary(m.no, who, len(q.summary)))
+                r = turn(who, "summary", qa_floor.text("summary", no=m.no, name=who, left=len(q.summary)))
                 q.plans[who] = r["qa"].get("plan", "")
                 qa_log(g, m, kind="summary", who=who, place=len(q.plans), text=r["speech"], plan=q.plans[who],
                        sec=round(r["elapsed"], 2), error=r["error"])

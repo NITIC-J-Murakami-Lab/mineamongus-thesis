@@ -9,8 +9,8 @@
   4. 投票   （/meeting/vote。ほかの形と同じ）
 
 LLM を呼んで会議を進めるのは meeting_server.py の qa_next。記録は system/brain/qa.jsonl（1 行 1 件）。
-文面を .poml ではなくここに置くのは、プロンプトの版（prompts_hash）を変えず、prompts_try/ のどの版でもそのまま使えるようにするため
-（緊急会議の文 emergency.py と同じ）。どの文も役割によらず同じで、「問い詰めろ」「嘘をつけ」とは書かない。
+AI に渡す文は brain/prompts/qa/ の .poml にある（文面を直すときはそちらを直す）。どの文も役割によらず同じで、
+「問い詰めろ」「嘘をつけ」とは書かない。
 """
 
 from __future__ import annotations
@@ -18,19 +18,39 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Optional
+
+from prompt_render import render_fill
 
 TOPICS = ("居場所・移動", "目撃", "死体・通報", "疑う理由", "その他")
 PASS_LIMIT = 2      # この人数が続けてパスしたら、挙手の内容が古くなったとみなしてサイクルを終える
 
-QA_RULE = (
-    "この会議は、証言 → 質疑 → 総括 → 投票の順に進む。"
-    "証言は全員が同時に書くので、書いている間はほかの人の証言は見えない。"
-    "質疑では、話したい度の高い人から順に、誰か 1 人に質問するか、自分の意見や情報を話す。名指しされた人はその場で答える。"
-    "総括は 1 人 1 回で、そのあとに発言の機会はない。"
-    "いまは自分の番なので、speak で短く発言する。"
-)
+# テンプレート（brain/prompts/qa/<名前>.poml）→ 渡す値
+TEMPLATES = {
+    "rule": (),
+    "opening": ("no", "name"),
+    "testimony": ("no", "name", "body"),
+    "ask": ("no", "name", "cycle", "cycles", "questions"),
+    "answer": ("no", "name", "asker", "question"),
+    "summary": ("no", "name", "left"),
+    "bid": ("topics",),
+    "bid_state": ("cycle", "cycles", "slots", "targets", "questions"),
+}
+
+
+def text(template: str, **values) -> str:
+    """qa/<template>.poml に値を入れた文"""
+    return render_fill(f"qa/{template}.poml", values)
+
+
+def warm() -> None:
+    """全部のテンプレートを先に展開しておく（会議の途中で待たないように。書き間違いもここで分かる）"""
+    jobs = [(n, {k: v if k in ("body", "questions") else "x" for k in keys}) for n, keys in TEMPLATES.items()
+            for v in (("", "x") if {"body", "questions"} & set(keys) else ("x",))]
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(lambda j: text(j[0], **j[1]), jobs))
 
 
 @dataclass
@@ -74,66 +94,12 @@ def rank(bids: dict[str, dict], turns: dict[str, int], threshold: float, max_tur
 
 def questions_text(qs: list[dict]) -> str:
     """これまでの質問と、答えが出たかの一覧"""
-    if not qs:
-        return ""
     out = []
     for q in qs:
         t = q["text"] if len(q["text"]) <= 60 else q["text"][:59] + "…"
         out.append(f"・{q['who']} → {q['to']}（{q['topic']}）「{t}」："
                    + ("回答あり" if q.get("answered") else "まだ回答なし"))
-    return "これまでの質疑の質問：\n" + "\n".join(out)
-
-
-# ── 番ごとの指示 ──
-def head_opening(no: int, name: str) -> str:
-    return f"会議{no}。最初に、会議を開いたあなた（{name}）が話す番です。"
-
-
-def head_testimony(no: int, name: str, body: str) -> str:
-    if body:
-        what = (f"次のことを話して：{body} を最後に見た時刻と場所、そのあとの自分の移動、一緒にいた人。"
-                "死体を見つけた人は、発見した時刻と場所も。")
-    else:
-        what = "次のことを話して：会議を開いた理由について自分が知っていること、最近の自分の移動、一緒にいた人や見た人。"
-    return f"会議{no}。証言の番です（全員が同時に書いている）。あなた（{name}）の証言を話して。{what}"
-
-
-def head_ask(no: int, name: str, q: QaState, cycles: int) -> str:
-    text = (f"会議{no}。質疑（{q.cycle} / 最大 {cycles} サイクル目）で、あなた（{name}）の番です。"
-            "1 人を選んで質問や追及をするか、意見や情報を話して。言うことがなければパスしてよい。"
-            "手を挙げたあとに出た発言も踏まえて、いま話すことを決めて。手を挙げたときの予定から変えてもよい。"
-            "すでに答えが出ていることは、聞き直さなくてよい（答えの矛盾を突く、足りない点を聞くのはよい）。")
-    left = questions_text(q.questions)
-    return text + ("\n" + left if left else "")
-
-
-def head_answer(no: int, name: str, pending: dict) -> str:
-    return (f"会議{no}。質疑で、{pending['who']} があなた（{name}）に質問した：「{pending['text']}」"
-            "\nこれに答えて。覚えていない、答えたくない、と言ってもよい。"
-            "前に答えたことは「さっき話したとおり」で済ませ、新しいことだけを話してよい。")
-
-
-def head_summary(no: int, name: str, left: int) -> str:
-    return (f"会議{no}。総括の番です。あなた（{name}）の最後の発言なので、会議のまとめと、誰に投票するつもりかを話して。"
-            "スキップする、まだ決めていない、でもよい。前の人に合わせる必要はなく、実際の投票で変えてもよい。"
-            f"（あなたのあとに総括を話す人：{left} 人。全員が話したら投票）")
-
-
-# ── 話したい度 ──
-def bid_extra(q: QaState, cycles: int, slots: int, targets: list[str]) -> tuple[str, str]:
-    """話したい度を聞く文（bid.poml と、ここまでの発言）に足す (system, user)"""
-    system = (
-        "\nこの会議は質疑の途中。話したい度の高い人から順に、誰か 1 人への質問か、自分の意見や情報を話す。"
-        "名指しされた人はその場で答えるので、答えるためだけに手を挙げなくてよい。"
-        "JSON には、次の 2 つも入れる：\"to\"（質問したい相手の名前。質問でなければ空）、"
-        f"\"topic\"（質問の種類。{'／'.join(TOPICS)} のどれか。質問でなければ空）。"
-        "\n例の形：{\"want\": 整数, \"reason\": \"一言\", \"to\": \"名前か空\", \"topic\": \"種類か空\"}"
-    )
-    user = (f"\n\n質疑の {q.cycle} / 最大 {cycles} サイクル目。このサイクルで話せるのは {slots} 人まで。"
-            "質疑が終わると、1 人ずつ総括を話して投票に移る。"
-            f"\n質問できる相手：{', '.join(targets)}")
-    left = questions_text(q.questions)
-    return system, user + ("\n" + left if left else "")
+    return "\n".join(out)
 
 
 def parse_plan(text: str, targets: list[str]) -> tuple[str, str]:

@@ -727,7 +727,10 @@ def main(argv=None) -> int:
     notes = {}
     for label, d in variants:
         prompt_render.set_prompts_dir(d)
-        notes[label] = f"{d}（版 {prompt_render.prompts_hash()}）"
+        notes[label] = f"{d}（版 {prompt_render.prompts_hash()}" + (f"・質疑型の文 {prompt_render.qa_hash()}" if a.floor == "qa" else "") + "）"
+        if a.floor == "qa":
+            import qa_floor  # noqa: PLC0415
+            qa_floor.warm()     # 書き間違いがあれば、回し始める前にここで止まる
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_root = Path(a.out) if a.out else BRAIN / "runs" / "replay"
     multi = len(variants) > 1

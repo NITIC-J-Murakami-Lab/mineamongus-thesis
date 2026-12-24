@@ -1,0 +1,8 @@
+<poml>
+  <!-- 話したい度を聞く呼び出しの user に足す、今の状況（ここまでの発言と自分の記録の後ろに付く）。
+       値：cycle, cycles, slots（このサイクルで話せる人数）, targets（質問できる相手の一覧）, questions（これまでの質問の一覧。なければ空） -->
+  <span>質疑の {{ cycle }} / 最大 {{ cycles }} サイクル目。このサイクルで話せるのは {{ slots }} 人まで。</span>
+  <span>質疑が終わると、1 人ずつ総括を話して投票に移る。<br/></span>
+  <span>質問できる相手：{{ targets }}</span>
+  <span if="questions"><br/>これまでの質疑の質問：<br/>{{ questions }}</span>
+</poml>
