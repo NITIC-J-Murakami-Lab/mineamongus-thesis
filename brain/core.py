@@ -224,6 +224,7 @@ class TurnBook:
     revised: dict = field(default_factory=dict)   # 役職 → tips の書き直し
     acted_at: dict = field(default_factory=dict)  # 名前 → 発言・投票・回答した時刻
     nominated: dict = field(default_factory=dict) # 名前 → 発言のあとに指名した人（挙手制）
+    qa: dict = field(default_factory=dict)        # 名前 → 質疑型の会議で発言に付けた項目（act・to・topic・plan・why）
     closed: bool = False                          # 全員の票がそろって会議が終わったか
 
 
@@ -336,6 +337,76 @@ def _make_speak_trust(owner: str, book: TurnBook, nominees: Optional[list[str]],
 
     speak.handle_validation_error = (lambda e: "エラー：形が正しくない。text は文字列、trust は「名前: 0〜100 の整数」の"
                                      f"辞書（{', '.join(ctx.targets)} の全員分）、reasons は「名前: 理由」の辞書。")
+    return speak
+
+
+def make_qa_speak(owner: str, book: TurnBook, kind: str, others: list[str], trust: Optional[TrustCtx] = None):
+    """質疑型の会議（qa_floor.py）の speak。kind：ask（質問・意見・パス）、summary（総括）、それ以外（証言・回答）は text だけ。
+    others は、生きているほかの人（質問の相手・投票先の候補）"""
+    from qa_floor import TOPICS
+    fields: dict = {"text": (str, Field(description="他のプレイヤー全員に聞こえる発言。考えや方針は書かない"
+                                        + ("。質問なら、相手の名前を呼んで聞く。パスのときだけは、パスする理由を短く書く"
+                                           "（ほかの人には聞こえない）" if kind == "ask" else "")))}
+    if kind == "ask":
+        fields["act"] = (Literal["question", "statement", "pass"],
+                         Field(description="question：1 人に質問・追及する、statement：意見や情報を話す、pass：この番は話さない"))
+        fields["to"] = (str, Field(default="", description=f"質問の相手（question のときは必須。{', '.join(others)}）"))
+        fields["topic"] = (str, Field(default="", description=f"質問の種類（question のとき。{'／'.join(TOPICS)}）"))
+    if kind == "summary":
+        fields["plan"] = (Literal[tuple(others + ["skip", "undecided"])],
+                          Field(description="いま発言で言った、投票するつもりの相手。skip：スキップ、undecided：まだ決めていない。"
+                                            "発言で言ったとおりに書く（記録用で、ほかの人には見えない）"))
+    if trust is not None:
+        fields["trust"] = (dict[str, int], Field(default_factory=dict, description=_TRUST_DESC))
+        fields["reasons"] = (dict[str, str], Field(default_factory=dict, description=_REASONS_DESC))
+    Args = create_model("SpeakArgs", **fields)
+
+    def _speak(text: str, act: str = "", to: str = "", topic: str = "", plan: str = "",
+               trust_values: Optional[dict] = None, reasons: Optional[dict] = None) -> str:
+        if book.closed:
+            return "エラー：全員が投票したので、会議はもう終わった。発言は届かない。これ以上ツールを使わずに終えて。"
+        if owner in book.spoken:
+            return "エラー：このターンはもう発言した。"
+        text, to = (text or "").strip(), (to or "").strip()
+        if act == "pass":
+            book.spoken[owner] = ""
+            book.qa[owner] = {"act": "pass", "why": text}
+            book.acted_at[owner] = time.time()
+            return "パスした。このターンはこれで終わり。"
+        if not text:
+            return "エラー：発言が空。"
+        meta: dict = {}
+        if kind == "ask":
+            meta["act"] = act
+            if act == "question":
+                if to not in others:
+                    return f"エラー：質問の相手（to）は次の中から選ぶ：{', '.join(others)}（質問でなければ act を statement にする）"
+                meta.update(to=to, topic=topic if topic in TOPICS else TOPICS[-1])
+        if kind == "summary":
+            meta["plan"] = plan
+        values = why = None
+        if trust is not None:
+            values, why, err = trust.check(trust_values, reasons)
+            if err:
+                return err + "（発言はまだ届いていない。直して speak し直して）"
+        book.spoken[owner] = text
+        book.qa[owner] = meta
+        book.acted_at[owner] = time.time()
+        if trust is not None:
+            trust.save("speak", values, why)
+        return "発言した。このターンはこれで終わり。"
+
+    doc = "会議で発言する。text だけが、そのまま他のプレイヤー全員に聞こえる。1ターンに1回だけ使える。"
+    if trust is not None:
+        doc += ("trust に、生きているほかの全員への今の信頼度（0〜100）を必ず付ける"
+                + ("（パスのときは要らない）" if kind == "ask" else "") + "。変えた相手には reasons に理由を書く。")
+
+    @tool("speak", args_schema=Args, description=doc)
+    def speak(**kw) -> str:
+        return _speak(kw.get("text", ""), kw.get("act", ""), kw.get("to", ""), kw.get("topic", ""), kw.get("plan", ""),
+                      kw.get("trust"), kw.get("reasons"))
+
+    speak.handle_validation_error = lambda e: ("エラー：形が正しくない。直して speak し直して。" + str(e)[:300])
     return speak
 
 

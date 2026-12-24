@@ -378,6 +378,24 @@ class BrainBridge:
             _log(f"自由発言：議論を終える（{r.get('reason')}）")
         return r
 
+    def qa_poll(self, state_builder: Any, requester: str) -> Optional[dict]:
+        """質疑型：次の発言を 1 つ作ってもらい、自由発言（free_poll）と同じ形で返す。聞けなかったら None。
+        会議モジュールを通さないのは、答えた分も 1 回と数えられ、総括の前に「全員が話し終えた」とみなされるのを防ぐため"""
+        st = self.state_for(requester, state_builder)
+        try:
+            r = self.client.floor(st)
+        except Exception as e:  # noqa: BLE001
+            _log(f"質疑型の次の発言を会議サーバーに聞けなかった（{type(e).__name__}: {e}）。この会議は順番どおりに話す")
+            self.fell_back("floor")
+            return None
+        who, text = r.get("speaker"), r.get("message")
+        if r.get("done"):
+            _log(f"質疑型：議論を終える（{r.get('reason')}）")
+        elif who in self.players and text:
+            _log(f"{who}（{r.get('reason')}）: {text}")
+        return {"messages": [{"speaker": who, "message": text}] if who in self.players and text else [],
+                "done": bool(r.get("done")), "reason": r.get("reason", "")}
+
     def free_speech_code(self, agent: Any, text: str) -> str:
         """自由発言：会議サーバーが作った発言を、その人のボットにチャットさせる JS。本人の記録にも残す
         （BrainMeetingModule が発言したときと同じ）"""

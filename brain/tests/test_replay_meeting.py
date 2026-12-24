@@ -68,6 +68,16 @@ def game(tmp_path):
     return g
 
 
+def test_replay_qa_with_fake_model(game, tmp_path):
+    out = tmp_path / "qa"
+    assert rm.main([str(game), "--meeting", "2", "--fake", "--floor", "qa", "--out", str(out)]) == 0
+    (mdir,) = list(out.iterdir())
+    rec = json.loads((mdir / "rep1" / "replay.json").read_text(encoding="utf-8"))
+    assert rec["options"]["floor"] == "qa" and "総括が終わった" in rec["end_reason"]
+    assert len(rec["speeches"]) == rec["qa"]["speeches"] >= 6 and rec["qa"]["plan_kept"] == 3
+    assert "宣言どおりの票 3/3" in (mdir / "summary.md").read_text(encoding="utf-8")
+
+
 def test_reads_the_situation(game):
     log = rm.GameLog(game)
     assert list(log.meetings) == [1, 2]

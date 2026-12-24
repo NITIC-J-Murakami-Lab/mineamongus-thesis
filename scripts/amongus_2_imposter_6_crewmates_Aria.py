@@ -288,10 +288,17 @@ def parse_arguments():
                         help="tips の何番の版を使うか（省略すると最新）。書き直した版を固定して比べるときに使う")
     parser.add_argument("--max-meeting-speaks", type=int, default=3,
                         help="Per-agent speak turns in meeting (default 3 for 7 players)")
-    parser.add_argument("--floor", choices=["order", "bid", "free"], default="order",
+    parser.add_argument("--floor", choices=["order", "bid", "free", "qa"], default="order",
                         help="会議の発言の決め方（--meeting brain のとき）。order：決まった順番（公式）、"
                              "bid：挙手制（会議サーバーが全員の話したい度と指名で次の人を選ぶ）、"
-                             "free：自由発言（全員が同時に考え、話したい人がいつでも話す。議論は --meeting-time で終わる）")
+                             "free：自由発言（全員が同時に考え、話したい人がいつでも話す。議論は --meeting-time で終わる）、"
+                             "qa：質疑型（全員の証言 → 質疑のサイクル → 全員の総括 → 投票。名指しされた人は必ず答える）")
+    parser.add_argument("--qa-cycles", type=int, default=3, help="質疑型：質疑のサイクルの最大の数（0 で質疑なし）")
+    parser.add_argument("--qa-speakers", type=int, default=0,
+                        help="質疑型：1 サイクルで話せる人数（0 なら生存者の半数）")
+    parser.add_argument("--qa-max-per-player", type=int, default=2,
+                        help="質疑型：質疑で 1 人が話せる回数（名指しへの回答とパスは数えない）")
+    parser.add_argument("--qa-threshold", type=float, default=5.0, help="質疑型：話したい度がこれ以上の人だけが話す（0〜10）")
     parser.add_argument("--meeting-time", type=float, default=120.0,
                         help="自由発言（--floor free）：議論の時間（秒、試合の tick で数える）。過ぎたら投票へ")
     parser.add_argument("--meeting-cooldown", type=float, default=10.0,
@@ -397,6 +404,8 @@ if _restored:
     print(f"[Human] 前の試合の人間の名前（{_restored['name']}）を、データパックの {len(_restored['files'])} ファイルで "
           f"{_restored['slot']} に戻した")
 HUMAN = None
+if args.human_name and args.floor == "qa":
+    raise SystemExit("[Floor] 質疑型（--floor qa）は、人間が参加する試合ではまだ使えない。--floor free にする")
 if args.human_name:
     _err = _human.check_name(args.human_name, args.human_slot, [c["name"] for c in CHARACTERS])
     if _err:
@@ -1022,7 +1031,9 @@ if args.meeting == "brain" and not args.wander:
                  "floor_max_per_player": args.floor_max_per_player, "floor_quiet": args.floor_quiet,
                  "floor_first_round": args.floor_first_round, "floor_last_call": args.floor_last_call,
                  "free_time": args.meeting_time, "free_cooldown": args.meeting_cooldown,
-                 "free_max_writers": args.meeting_writers},
+                 "free_max_writers": args.meeting_writers,
+                 "qa_cycles": args.qa_cycles, "qa_speakers": args.qa_speakers,
+                 "qa_max_per_player": args.qa_max_per_player, "qa_threshold": args.qa_threshold},
     )
 if args.meeting == "brain" and brain_bridge is None and not args.wander:
     print(f"\n{'!'*60}\n  会議サーバー（{args.brain_url}）につながらなかった。この試合の会議は Aria のまま行う\n"
@@ -1034,8 +1045,8 @@ if not args.wander:
     meeting_log.install(agents[:active_agents], history_dir, lambda: mland._last_tick,
                         lambda: meeting_log.meeting_no_from(mland), bridge=brain_bridge)
 
-if args.floor in ("bid", "free") and brain_bridge is None:
-    print(f"[Floor] {'挙手制' if args.floor == 'bid' else '自由発言'}は --meeting brain で会議サーバーにつながったときだけ使える。"
+if args.floor in ("bid", "free", "qa") and brain_bridge is None:
+    print(f"[Floor] {dict(bid='挙手制', free='自由発言', qa='質疑型')[args.floor]}は --meeting brain で会議サーバーにつながったときだけ使える。"
           "この試合は決まった順番で話す")
 if args.floor == "free" and brain_bridge is not None:
     if args.parallel:
@@ -1043,6 +1054,13 @@ if args.floor == "free" and brain_bridge is not None:
     else:
         print(f"[Floor] 自由発言：議論 {args.meeting_time:g} 秒、話したあと {args.meeting_cooldown:g} 秒は話せない。"
               f"同時に発言を作れるのは {args.meeting_writers or '何'} 人まで。全員が言うことがなくなったら早めに投票へ")
+
+if args.floor == "qa" and brain_bridge is not None:
+    if args.parallel:
+        print("[Floor] 質疑型は --no-parallel のときだけ使える（--parallel では公式の会議のまま）")
+    else:
+        print(f"[Floor] 質疑型：証言 → 質疑（最大 {args.qa_cycles} サイクル、1 サイクル "
+              f"{args.qa_speakers or '生存者の半数'} 人まで、1 人 {args.qa_max_per_player} 回まで）→ 総括 → 投票")
 
 # ── 行動の JS が 30 秒で打ち切られるときのログ（mineland/aria/js_watch.py）。ほかの包みを全部付けた後に付ける ──
 if not args.wander:
@@ -1507,7 +1525,7 @@ try:
                 if agent_alive.get(agents_name[i], True)
             )
 
-            if (args.floor == "free" and brain_bridge is not None and not floor_failed and not args.parallel
+            if (args.floor in ("free", "qa") and brain_bridge is not None and not floor_failed and not args.parallel
                     and _is_meeting_talk(obs) and not all_spoke_done):
                 # 自由発言（--floor free）：全員の判断と発言は会議サーバーの裏で進む。毎 step、今のチャットと tick を送り、
                 # できた発言をその人のボットにチャットさせる。LLM を待たずに step を進める
@@ -1521,7 +1539,12 @@ try:
                         if args.verbose:
                             print(f"[Meeting] state_builder drain failed for {agents_name[_i]}: {_e}")
                 _req = next((i for i in range(active_agents) if agent_alive.get(agents_name[i], True)), 0)
-                _fr = brain_bridge.free_poll(agents[_req].state_builder, agents_name[_req])
+                if args.floor == "qa":
+                    # 質疑型：流していない発言が残っている間は、次を聞かない
+                    _fr = ({"messages": [], "done": False} if any(free_queue.values())
+                           else brain_bridge.qa_poll(agents[_req].state_builder, agents_name[_req]))
+                else:
+                    _fr = brain_bridge.free_poll(agents[_req].state_builder, agents_name[_req])
                 if _fr is None:
                     floor_failed = True   # 次の step から、この会議は決まった順番で話す
                 else:
@@ -1545,7 +1568,7 @@ try:
                         meeting_speak_counts[_n] = MAX_MEETING_SPEAKS
                     for _ in range(2):
                         obs, code_info, event, done, task_info = mland.step(mineland.Action.no_op(agents_count))
-                    print(f"[Meeting] 自由発言の議論が終わった（{_fr.get('reason')}）— VOTE transition")
+                    print(f"[Meeting] {'質疑型' if args.floor == 'qa' else '自由発言'}の議論が終わった（{_fr.get('reason')}）— VOTE transition")
                     mland.server_manager.execute("scoreboard players set meeting meeting_timer 750")
                     for agent in agents:
                         if hasattr(agent, 'state_builder'):

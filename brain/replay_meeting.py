@@ -66,6 +66,7 @@ for _p in (str(BRAIN), str(REPO)):
 ROLE_JA = {"crewmate": "クルー", "imposter": "インポスター"}
 ROLE_EN = {"crewmate": "crew", "imposter": "imposter"}
 BROKEN_STREAK = 2   # 接続エラーの回がこれだけ続いたら止める
+QA_LIMIT_SEC = 1200    # 質疑型・挙手制のデモの、議論の上限（秒。念のため）
 
 
 def vote_errors(votes: dict) -> int:
@@ -294,7 +295,19 @@ def run_once(log: GameLog, no: int, out: Path, model: dict, options: dict, poll:
         tick = sit["tick"]
         limit = options.get("free_time", 120.0) * 3 + 300   # 念のための上限（秒）
         reason = ""
-        while True:
+        while options.get("floor") in ("qa", "bid"):     # 1 つずつ発言を作ってもらう形
+            tick = sit["tick"] + int((time.time() - t0) * ms.TICKS_PER_SEC)
+            r = ms.floor(ms.MeetingState(**base, agent="", tick=tick, chat=[ms.ChatLine(**c) for c in chat]))
+            if r.done:
+                reason = r.reason
+                break
+            if r.message:
+                chat.append({"speaker": r.speaker, "message": r.message})
+                say(f"  [{r.reason}] {r.speaker}：{r.message}")
+            if time.time() - t0 > QA_LIMIT_SEC:
+                reason = "デモの上限時間"
+                break
+        while not reason:
             tick = sit["tick"] + int((time.time() - t0) * ms.TICKS_PER_SEC)
             r = ms.free(ms.MeetingState(**base, agent="", tick=tick, chat=[ms.ChatLine(**c) for c in chat]))
             for line in r.messages:
@@ -308,6 +321,7 @@ def run_once(log: GameLog, no: int, out: Path, model: dict, options: dict, poll:
                 break
             time.sleep(poll)
         say(f"  ── 議論を終える（{reason}）。投票")
+        talk_sec = round(time.time() - t0, 1)
         chat_lines = [ms.ChatLine(**c) for c in chat]
 
         def ask_vote(p: str) -> tuple[str, dict]:
@@ -326,10 +340,16 @@ def run_once(log: GameLog, no: int, out: Path, model: dict, options: dict, poll:
         rec = {"game": str(log.game_dir), "meeting": no, "roles": log.roles, "run_id": run_id, "model": model, "options": options,
                "game_options": ms.GAMES[run_id].opts.model_dump(mode="json") if run_id in ms.GAMES else None,
                "prompts": json.loads((out / "system" / "brain" / "prompts.json").read_text(encoding="utf-8")),
-               "situation": sit, "end_reason": reason, "elapsed_sec": round(time.time() - t0, 1),
+               "situation": sit, "end_reason": reason, "elapsed_sec": round(time.time() - t0, 1), "talk_sec": talk_sec,
                "speeches": speeches, "votes": votes, "ejected": ejected, "ejected_role": role,
                "result": result.result_text(), "vote_errors": vote_errors(votes),
                "metrics": metrics(speeches, {p: v["target"] for p, v in votes.items()}, ejected, log.roles, sit)}
+        if options.get("floor") == "qa":
+            import qa_floor  # noqa: PLC0415
+            rows = [x for x in read_jsonl(out / "system" / "brain" / "qa.jsonl") if x.get("meeting") == no]
+            rec["qa"] = qa_floor.stats(rows, {p: v["target"] for p, v in votes.items()}, log.roles)
+            say("  " + qa_floor.stats_line(rec["qa"]))
+        say(f"  議論 {talk_sec:.0f} 秒・投票まで {rec['elapsed_sec']:.0f} 秒・発言 {len(speeches)}")
         rec["broken"] = is_broken({"votes": votes})
         if rec["broken"]:
             errs = sorted({v["error"] for v in votes.values() if v.get("error")})
@@ -533,6 +553,10 @@ def summary_md(log: GameLog, no: int, recs: list[dict], prompts_note: str) -> st
                    f"No ejection {sum(1 for x in ms if not x['ejected'])} 回。"
                    f"Vote spread の平均 {sum(x['distinct_targets'] for x in ms) / len(ms):.1f}、"
                    f"Crew hit rate の平均 {sum(hit) / len(hit):.0%}" if hit else ""]
+    if any(r.get("qa") for r in recs):
+        import qa_floor  # noqa: PLC0415
+        agg += [""] + [f"- Replay {i}：{qa_floor.stats_line(r['qa'])}・議論 {r.get('talk_sec', 0):.0f} 秒"
+                       for i, r in enumerate(recs, 1) if r.get("qa")]
     body = ["", transcript(f"会議{no}（実際）", m.speeches, m.votes, m.result_text() if m.has_result else "（記録なし）",
                            log.roles)]
     body += [transcript(f"会議{no}（デモ {i}）", r["speeches"], r["votes"], r["result"], log.roles)
@@ -637,6 +661,10 @@ def main(argv=None) -> int:
     ap.add_argument("--provider", default=None, choices=["openai", "groq", "gemini"])
     ap.add_argument("--temperature", type=float, default=None)
     ap.add_argument("--base-url", default=None)
+    ap.add_argument("--floor", choices=["free", "qa", "bid"], default="free",
+                    help="会議の形。free：自由発言、qa：質疑型（証言 → 質疑 → 総括）、bid：挙手制")
+    ap.add_argument("--qa-cycles", type=int, default=3, help="質疑型：質疑のサイクルの最大の数")
+    ap.add_argument("--qa-speakers", type=int, default=0, help="質疑型：1 サイクルで話せる人数（0 なら生存者の半数）")
     ap.add_argument("--free-time", type=float, default=120.0, help="議論の時間（秒。本番は 120）")
     ap.add_argument("--max-writers", type=int, default=None,
                     help="同時に発言を作れる人数（省略すると会議サーバーの既定。0 で上限なし＝以前の動き）")
@@ -684,7 +712,9 @@ def main(argv=None) -> int:
     for no in nos:
         if no not in log.meetings:
             raise SystemExit(f"会議{no} はない（この試合の会議：{', '.join(map(str, log.meetings))}）")
-    options = {"floor": "free", "free_time": a.free_time}
+    options = {"floor": a.floor, "free_time": a.free_time}
+    if a.floor == "qa":
+        options.update(qa_cycles=a.qa_cycles, qa_speakers=a.qa_speakers)
     if a.max_writers is not None:
         options["free_max_writers"] = a.max_writers
     if a.no_saving:

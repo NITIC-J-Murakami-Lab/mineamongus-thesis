@@ -265,6 +265,26 @@ def test_free_poll_returns_speeches_until_done(server, tmp_path):
     assert bridge.free_poll(builder(), "James") is None and bridge.fallbacks == 1
 
 
+# ── 質疑型（--floor qa） ─────────────────────────────────
+def test_qa_poll_returns_speeches_until_done(server, tmp_path):
+    meeting_server.GAMES.clear()
+    root = tmp_path / "history"
+    agents = [aria(n, r) for n, r in PLAYERS]
+    bridge = bm.install_brain(agents, server, "g5", str(root), adapter=Adapter, options={"floor": "qa"})
+    log, r = [], None
+    for _ in range(60):
+        r = bridge.qa_poll(builder(log=log), "James")
+        log += [f"<{m['speaker']}> {m['message']}" for m in r["messages"]]
+        if r["done"]:
+            break
+    assert r["done"] and "総括" in r["reason"] and len(log) >= 8
+    assert not bridge.prefetched                       # 会議モジュールは通さない
+    master = (root / "system" / "brain" / "meetings_master.md").read_text(encoding="utf-8")
+    assert sum(" #" in x for x in master.splitlines()) == len(log)      # 続けて話した分も 1 件ずつ残る
+    bridge.client.url = "http://127.0.0.1:9"
+    assert bridge.qa_poll(builder(), "James") is None and bridge.fallbacks == 1
+
+
 # ── 人間がまざる（--human-name） ─────────────────────────────
 def test_human_player_is_heard_but_not_played(server, tmp_path):
     import time

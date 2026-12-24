@@ -64,6 +64,7 @@ from pydantic import BaseModel, Field
 
 import core
 import emergency
+import qa_floor
 
 HISTORY_FILE = core.trust_store.HISTORY_FILE      # 記録係が書く行動と目撃の記録（1行1件）
 MEETINGS_FILE = core.trust_store.MEETINGS_FILE    # このサーバーが書く会議の記録（1行1件）
@@ -111,7 +112,7 @@ class GameOptions(BaseModel):
     tips_dir: Optional[str] = None
     tips_version: Optional[int] = None   # tips_dir の何番の版を使うか（省略すると最新。評価で版を固定するとき）
     # 挙手制（core.FloorRules）。floor = "order" なら試合側が決めた順番で話す（以前の動き）
-    floor: Literal["order", "bid", "free"] = "order"
+    floor: Literal["order", "bid", "free", "qa"] = "order"
     floor_nominate_bonus: float = 3.0
     floor_repeat_penalty: float = 3.0
     floor_max_per_player: int = 4
@@ -127,6 +128,11 @@ class GameOptions(BaseModel):
     free_max_writers: int = 2      # 同時に発言を作れる人数（0 で上限なし＝以前の動き）。上限の間は新しく話したい度を聞かない。
                                    # 何人も同時に作ると、ほとんどが古くなって捨てられ、API の費用の 4 割ほどがそこで消えていたため
     free_quiet_end: bool = True    # 全員が最新の発言を見て「今は言うことがない」と決めたら、時間の前でも投票へ
+    # 質疑型（floor = "qa"。qa_floor.py）
+    qa_cycles: int = 3             # 質疑のサイクルの最大の数（0 で質疑なし）
+    qa_speakers: int = 0           # 1 サイクルで話せる人数（0 なら生存者の半数。切り捨て、最低 1 人）
+    qa_max_per_player: int = 2     # 質疑で 1 人が話せる回数（名指しへの回答とパスは数えない）
+    qa_threshold: float = 5.0      # 話したい度がこれ以上の人だけが話す（0〜10）
     # 信頼度（mineland/aria/trust_store.py）。false なら以前の update_belief（疑い 0.0〜1.0）を使う
     trust: bool = True
     # 人間のプレイヤー（試合側の --human-name）。プレイヤーとして数え、チャットの発言は会議の記録に入れるが、
@@ -268,6 +274,25 @@ def _squash(text: str) -> str:
     return "".join(text.split())
 
 
+def split_joined(incoming: list[tuple[str, str]], known: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """同じ人が続けて話した別々の発言（質疑で答えた直後に自分の番が来たときなど）は、merge_chat で 1 つにつながる。
+    このサーバーが作った発言（known）をつないだものなら、元の発言に分け直す"""
+    left: dict[str, list[str]] = {}
+    for w, t in known:
+        left.setdefault(w, []).append(t)
+    out = []
+    for w, t in incoming:
+        rest, own = _squash(t), left.get(w, [])
+        while rest and own and rest.startswith(_squash(own[0])):
+            rest = rest[len(_squash(own[0])):]
+            out.append((w, own.pop(0)))
+        if rest and own and _squash(own[0]).startswith(rest):
+            continue        # 次の発言の途中まで届いたところ。全体は「まだ届いていない発言」として残る
+        if rest:
+            out.append((w, t if rest == _squash(t) else rest))
+    return out
+
+
 def merge_chat(chat: list[tuple[str, str]], players: Optional[list[str]] = None) -> list[tuple[str, str]]:
     """試合側から届いたチャットを、会議の記録に書く形にする（古い試合側から送られても崩れないように、ここでも行う）。
 
@@ -298,6 +323,7 @@ class Meeting:
     noms: dict = field(default_factory=dict)      # (話した人, 発言を詰めたもの) → 指名した人（挙手制）
     floor: dict = field(default_factory=dict)     # 挙手制の進み具合（counts・last・nominee・queue・total）
     free: Any = None                              # 自由発言の進み具合（FreeFloor）
+    qa: Any = None                                # 質疑型の進み具合（qa_floor.QaState）
     dead: Optional[set] = None                    # この会議までに死亡が分かった人（まだ聞いていなければ None）
     emergency: Any = None                         # 緊急会議なら emergency.Emergency（通報の会議なら None）
     start_tick: Optional[int] = None              # 会議サーバーがこの会議を知った tick
@@ -368,6 +394,8 @@ class Game:
             self._note_emergency(m, st)
             # 試合側のチャットを正とし、サーバーが返したのにまだチャットに届いていない発言は後ろに残す
             incoming = merge_chat([(c.speaker, c.message) for c in st.chat], self.players)
+            if m.qa is not None:
+                incoming = split_joined(incoming, m.chat)
             seen = {(w, _squash(t)) for w, t in incoming}
             pending = [x for x in m.chat if (x[0], _squash(x[1])) not in seen]
             if incoming:
@@ -486,6 +514,8 @@ def system_prompt(g: Game, name: str, st: MeetingState, phase: str) -> str:
         return text.replace(core.SPEAK_RULE, core.VOTE_RULE)
     if g.opts.floor == "bid":
         return text + core.FLOOR_RULE
+    if g.opts.floor == "qa":
+        return text + "\n" + qa_floor.QA_RULE
     return text + core.FREE_RULE if g.opts.floor == "free" else text
 
 
@@ -496,10 +526,10 @@ def real_model(g: Game, spec: ModelSpec, kind: str):
                                 callbacks=[g.usage.handler(spec.name or "unknown"), g.usage_kinds.handler(kind)])
 
 
-def make_model(g: Game, name: str, st: MeetingState, phase: str):
+def make_model(g: Game, name: str, st: MeetingState, phase: str, qa: str = ""):
     if FAKE:
         return FakeBrainModel(owner=name, phase=phase, others=[p for p in (st.alive or g.players) if p != name],
-                              floor=g.opts.floor == "bid", trust=g.opts.trust, callbacks=[g.usage.handler("fake"), g.usage_kinds.handler(phase)])
+                              floor=g.opts.floor == "bid", trust=g.opts.trust, qa=qa, callbacks=[g.usage.handler("fake"), g.usage_kinds.handler(phase)])
     spec = st.model or g.model
     return real_model(g, spec, phase)
 
@@ -542,9 +572,10 @@ def records_text(g: Game, name: str, m: Meeting) -> str:
 
 
 def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[str] = None,
-             commit: bool = True) -> dict:
+             commit: bool = True, qa: str = "") -> dict:
     """phase="speak" なら発言、"vote" なら票を決める。会議の記録を書き、本人の deepagents を1ターン動かす。
-    commit=False なら発言を会議の記録に足さない（自由発言で、古くなった発言を捨てられるように。足すのは呼んだ側）"""
+    commit=False なら発言を会議の記録に足さない（自由発言で、古くなった発言を捨てられるように。足すのは呼んだ側）。
+    qa は質疑型の会議の番の種類（testimony・ask・answer・summary）。発言に付いた項目を qa に入れて返す"""
     with g.agent_locks[name]:
         m = g.meeting_for(st)
         g.sync_meetings(name)
@@ -589,10 +620,15 @@ def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[st
                                  tick=st.tick, mate=g.teammate(name) if g.roles[name] == "imposter" else "")
             if phase == "vote":
                 tools = [core.make_vote(name, alive, g.book, g.opts.reason_first, trust=tctx)]
+            elif qa:
+                tools = [core.make_qa_speak(name, g.book, qa, [p for p in alive if p != name], trust=tctx)]
             else:
                 tools = [core.make_speak(name, g.book, nominees, trust=tctx)]
         elif phase == "vote":
             tools = [core.make_vote(name, alive, g.book, g.opts.reason_first),
+                     core.make_update_belief(name, belief_path, check)]
+        elif qa:
+            tools = [core.make_qa_speak(name, g.book, qa, [p for p in alive if p != name]),
                      core.make_update_belief(name, belief_path, check)]
         else:
             tools = [core.make_speak(name, g.book, nominees),
@@ -612,10 +648,11 @@ def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[st
         for attempt in range(1, g.opts.retries + 2):
             g.book.spoken.pop(name, None)
             g.book.nominated.pop(name, None)
+            g.book.qa.pop(name, None)
             g.book.voted.pop(name, None)
             g.book.acted_at.pop(name, None)
             g.read_cache[name] = dict(cache_snap)
-            agent = core.build_agent(model=make_model(g, name, st, phase), tools=tools,
+            agent = core.build_agent(model=make_model(g, name, st, phase, qa), tools=tools,
                                      system_prompt=system_prompt(g, name, st, phase), root=g.agent_dir(name),
                                      permissions=core.FACT_FILES_DENY, middleware=middleware,
                                      harness=g.opts.harness)
@@ -647,6 +684,7 @@ def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[st
         speech = g.book.spoken.pop(name, "") if phase != "vote" else ""
         ballot = g.book.voted.pop(name, None) if phase == "vote" else None
         nominated = g.book.nominated.pop(name, "") if speech else ""
+        meta = g.book.qa.pop(name, None) or {}
         if speech and commit:
             with g.lock:
                 m.chat.append((name, cap_speech(speech)))
@@ -661,14 +699,14 @@ def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[st
             steps=[_step(x) for x in msgs[len(prev):]], speech=speech, nominated=nominated, ballot=ballot, thought=thought,
             elapsed_sec=round(elapsed, 2), calls=timer.calls, error=error,
         ))
-        what = (f"票 → {ballot['target']}" if ballot else "票なし") if phase == "vote" else (speech or "（発言なし）")
+        what = "（パス）" if meta.get("act") == "pass" else (f"票 → {ballot['target']}" if ballot else "票なし") if phase == "vote" else (speech or "（発言なし）")
         print(f"[会議{m.no}] {name}（{g.roles[name]}）{'投票' if phase == 'vote' else f'{turn_no}回目'}："
               f"{what}  ／ {elapsed:.1f} 秒・LLM {len(timer.calls)} 回" + (f"・エラー {error}" if error else ""),
               flush=True)
         if nominated:
             print(f"[会議{m.no}] {name} → {nominated} を指名", flush=True)
         return dict(speech=speech, ballot=ballot, thought=thought, elapsed=elapsed, calls=len(timer.calls), error=error,
-                    nominated=nominated)
+                    nominated=nominated, qa=meta)
 
 
 def _text_of(content) -> str:
@@ -797,6 +835,11 @@ def vote(st: MeetingState) -> VoteResponse:
     start_trust(g, st)
     r = run_turn(g, st.agent, st, "vote")
     b = r["ballot"] or {}
+    m = g.meeting_for(st)
+    if m.qa is not None and b:
+        plan = m.qa.plans.get(st.agent, "")
+        qa_log(g, m, kind="vote", who=st.agent, to=b.get("target"), plan=plan, reason=b.get("reason", ""),
+               kept=None if plan in ("", "undecided") else plan == b.get("target"))
     target = b.get("target") or "skip"
     alive = st.alive or g.players
     if target != "skip" and target not in alive:  # 念のため（ツールの時点で弾いている）
@@ -840,6 +883,9 @@ def floor(st: MeetingState) -> FloorResponse:
     rules = g.opts.floor_rules()
     t0 = time.time()
     start_trust(g, st)
+    if g.opts.floor == "qa":
+        with g.floor_lock:
+            return qa_next(g, st, t0)
     with g.floor_lock:
         m = g.meeting_for(st)
         alive = [p for p in (st.alive or [x for x in g.players if x not in st.dead and x not in st.ejected])
@@ -922,6 +968,194 @@ def _floor_done(g: Game, m: Meeting, why: str, t0: float, bids: Optional[dict] =
     print(f"[会議{m.no}] 議論を終える：{why}", flush=True)
     return FloorResponse(done=True, reason=why, bids=bids or {}, scores=scores or {},
                          elapsed_sec=round(time.time() - t0, 2))
+
+
+# ──────────────────────────────────────────────
+# 質疑型（floor = "qa"）。流れと文面は qa_floor.py
+# ──────────────────────────────────────────────
+def qa_log(g: Game, m: Meeting, **rec) -> None:
+    with g.lock:
+        m.qa.seq += 1
+        row = dict(meeting=m.no, seq=m.qa.seq, time=time.strftime("%H:%M:%S"), **rec)
+        with open(g.root / "system" / "brain" / "qa.jsonl", "a", encoding="utf-8") as fp:
+            fp.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def _qa_bids(g: Game, m: Meeting, st: MeetingState, alive: list[str], slots: int) -> dict[str, dict]:
+    """サイクルの初めに、全員の話したい度と、誰に何を聞きたいかを同時に聞く"""
+    q = m.qa
+    with g.lock:
+        lines = [f"{who}：{t}" for who, t in m.chat]
+    cands = [p for p in alive if q.turns.get(p, 0) < g.opts.qa_max_per_player]
+
+    def ask(p: str):
+        targets = [x for x in alive if x != p]
+        notes = (core.trust_notes(g.agent_dir(p)) if g.opts.trust
+                 else core.belief_notes(g.agent_dir(p) / "beliefs.jsonl"))
+        hist = g.agent_dir(p) / HISTORY_FILE
+        system, user = core.bid_messages(p, g.roles[p], lines, sum(1 for w, _ in m.chat if w == p), None, g.teammate(p),
+                                         notes, history_md=hist.read_text(encoding="utf-8") if hist.exists() else "",
+                                         situation=g.emergency_text(p, st))
+        more = qa_floor.bid_extra(q, g.opts.qa_cycles, slots, targets)
+        raw = {}
+
+        class Keep:      # ask_bid は話したい度と理由だけを返すので、元の返事を取っておいて相手と種類を読む
+            def __init__(self, inner):
+                self.inner = inner
+
+            def invoke(self, messages):
+                r = self.inner.invoke(messages)
+                raw["text"] = _text_of(getattr(r, "content", r))
+                return r
+        want, why, sec = core.ask_bid(Keep(bid_model(g, p, st)), system + more[0], user + more[1])
+        to, topic = qa_floor.parse_plan(raw.get("text", ""), targets)
+        return p, dict(want=want, reason=why, to=to, topic=topic, sec=sec)
+
+    with ThreadPoolExecutor(max_workers=max(1, len(cands))) as ex:
+        return dict(ex.map(ask, cands))
+
+
+def qa_next(g: Game, st: MeetingState, t0: float) -> FloorResponse:
+    """質疑型の会議の次の発言を 1 つ返す。全員の総括が終わったら done"""
+    m = g.meeting_for(st)
+    alive = [p for p in (st.alive or [x for x in g.players if x not in st.dead and x not in st.ejected])
+             if p in g.roles and p not in g.opts.humans]
+    o = g.opts
+    if m.qa is None:
+        q = m.qa = qa_floor.QaState()
+        first = st.reporter or (m.emergency.opener if m.emergency else None)
+        rest = sorted(p for p in alive if p != first)
+        random.Random(f"{g.run_id}:{m.no}:testimony").shuffle(rest)
+        q.order = ([first] if first in alive else []) + rest
+        if m.emergency and m.emergency.opener in alive:
+            q.opener = m.emergency.opener
+    q = m.qa
+
+    def turn(who: str, kind: str, head: str, commit: bool = True) -> dict:
+        return run_turn(g, who, st.model_copy(update={"agent": who}), "speak", head=head, commit=commit, qa=kind)
+
+    def reply(who: str, text: str, why: str, r: Optional[dict] = None, bids: Optional[dict] = None) -> FloorResponse:
+        r = r or {}
+        return FloorResponse(speaker=who, message=cap_speech(text), nominated=(r.get("qa") or {}).get("to", ""), reason=why,
+                             bids=bids or {}, elapsed_sec=round(time.time() - t0, 2), calls=r.get("calls", 0),
+                             error=r.get("error"))
+
+    def end_qa(why: str) -> None:
+        q.stage, q.in_cycle, q.reason = "summary", False, why
+        qa_log(g, m, kind="qa_end", cycle=q.cycle, reason=why)
+        print(f"[会議{m.no}] 質疑を終える：{why}", flush=True)
+
+    while True:
+        # 0. 緊急会議を開いた人の理由
+        if q.opener:
+            who, q.opener = q.opener, ""
+            r = turn(who, "testimony", qa_floor.head_opening(m.no, who))
+            qa_log(g, m, kind="opening", who=who, text=r["speech"], sec=round(r["elapsed"], 2), error=r["error"])
+            if r["speech"]:
+                q.order = [p for p in q.order if p != who]
+                return reply(who, r["speech"], "会議を開いた理由", r)
+            continue    # 作れなかったら、ほかの人と一緒に証言する
+
+        # 1. 証言：同時に書いてためておき、1 つずつ流す
+        if q.stage == "testimony":
+            if q.order:
+                who_all = [p for p in q.order if p in alive]
+                q.order = []
+                with ThreadPoolExecutor(max_workers=max(1, len(who_all))) as ex:
+                    rs = list(ex.map(lambda p: turn(p, "testimony", qa_floor.head_testimony(m.no, p, st.body or ""),
+                                                    commit=False), who_all))
+                q.outbox = list(zip(who_all, rs))
+            while q.outbox:
+                who, r = q.outbox.pop(0)
+                text = cap_speech(r["speech"]) if r["speech"] else ""
+                qa_log(g, m, kind="testimony", who=who, text=text, sec=round(r["elapsed"], 2), error=r["error"])
+                if text:
+                    with g.lock:
+                        m.chat.append((who, text))
+                    g.sync_master()
+                    return reply(who, text, "証言", r)
+            q.stage = "qa"
+            if o.qa_cycles <= 0:
+                end_qa("質疑なしの設定")
+
+        # 2. 質疑
+        if q.pending:
+            ask, q.pending = q.pending, None
+            who = ask["to"]
+            if who in alive:
+                r = turn(who, "answer", qa_floor.head_answer(m.no, who, ask))
+                qa_log(g, m, kind="answer", cycle=q.cycle, who=who, to=ask["who"], question=ask["no"], text=r["speech"],
+                       sec=round(r["elapsed"], 2), error=r["error"])
+                if r["speech"]:
+                    ask["answered"] = True
+                    return reply(who, r["speech"], f"{ask['who']} への回答", r)
+            continue
+        if q.stage == "qa" and not q.in_cycle:
+            if q.cycle >= o.qa_cycles:
+                end_qa(f"最大の {o.qa_cycles} サイクルが終わった")
+                continue
+            q.cycle += 1
+            q.slots = max(1, o.qa_speakers or len(alive) // 2)
+            q.bids = _qa_bids(g, m, st, alive, q.slots)
+            q.cands = qa_floor.rank(q.bids, q.turns, o.qa_threshold, o.qa_max_per_player,
+                                    random.Random(f"{g.run_id}:{m.no}:{q.cycle}"))
+            q.passes, q.spoke, q.in_cycle = 0, False, True
+            qa_log(g, m, kind="bids", cycle=q.cycle, slots=q.slots, order=list(q.cands), bids=q.bids)
+            print(f"[会議{m.no}] 質疑 {q.cycle} サイクル目：" + "、".join(
+                f"{p} {'×' if b['want'] is None else int(b['want'])}" + (f"→{b['to']}" if b["to"] else "")
+                for p, b in q.bids.items()) + f" ／ 順番 {'・'.join(q.cands) or 'なし'}（{q.slots} 人まで）", flush=True)
+            if not q.cands:
+                end_qa("話したい人がいなくなった")
+                continue
+        if q.stage == "qa":
+            q.cands = [p for p in q.cands if p in alive]
+            if q.slots <= 0 or not q.cands or q.passes >= qa_floor.PASS_LIMIT:
+                q.in_cycle = False
+                if not q.spoke:
+                    end_qa("番が来た全員が話さなかった")
+                continue
+            who = q.cands.pop(0)
+            r = turn(who, "ask", qa_floor.head_ask(m.no, who, q, o.qa_cycles))
+            meta, bid = r["qa"], q.bids.get(who, {})
+            rec = dict(kind="ask", cycle=q.cycle, who=who, act=meta.get("act") or "error", to=meta.get("to", ""),
+                       topic=meta.get("topic", ""), text=r["speech"], want=bid.get("want"),
+                       planned={k: bid.get(k) for k in ("reason", "to", "topic")}, sec=round(r["elapsed"], 2),
+                       error=r["error"])
+            if not r["speech"]:
+                if meta.get("act") == "pass":
+                    q.passes += 1
+                    rec["why"] = meta.get("why", "")
+                qa_log(g, m, **rec)
+                continue        # 枠は減らさず、次に高い人へ
+            q.passes, q.spoke = 0, True
+            q.slots -= 1
+            q.turns[who] = q.turns.get(who, 0) + 1
+            if meta.get("act") == "question":
+                rec["nth"] = 1 + sum(1 for x in q.questions if (x["to"], x["topic"]) == (meta["to"], meta["topic"]))
+                rec["no"] = len(q.questions) + 1
+                ask = dict(no=rec["no"], who=who, to=meta["to"], topic=meta["topic"], text=r["speech"], answered=False)
+                q.questions.append(ask)
+                q.pending = ask
+            qa_log(g, m, **rec)
+            return reply(who, r["speech"], f"質疑 {q.cycle} サイクル目", r, bids=q.bids)
+
+        # 3. 総括
+        if q.stage == "summary":
+            if q.summary is None:
+                q.summary = sorted(alive)
+                random.Random(f"{g.run_id}:{m.no}:summary").shuffle(q.summary)
+            q.summary = [p for p in q.summary if p in alive]
+            if q.summary:
+                who = q.summary.pop(0)
+                r = turn(who, "summary", qa_floor.head_summary(m.no, who, len(q.summary)))
+                q.plans[who] = r["qa"].get("plan", "")
+                qa_log(g, m, kind="summary", who=who, place=len(q.plans), text=r["speech"], plan=q.plans[who],
+                       sec=round(r["elapsed"], 2), error=r["error"])
+                if r["speech"]:
+                    return reply(who, r["speech"], "総括", r)
+                continue
+            q.stage = "done"
+        return _floor_done(g, m, f"全員の総括が終わった（質疑は {q.cycle} サイクル。{q.reason}）", t0)
 
 
 # ──────────────────────────────────────────────
@@ -1258,6 +1492,7 @@ class FakeBrainModel(BaseChatModel):
     others: list = []
     floor: bool = False   # 挙手制なら、発言に指名をつける
     trust: bool = True    # 信頼度を speak・vote に付ける
+    qa: str = ""          # 質疑型の番の種類
 
     @property
     def _llm_type(self) -> str:
@@ -1275,6 +1510,14 @@ class FakeBrainModel(BaseChatModel):
         if self.phase == "vote":
             script = [("vote", dict({"target": "skip", "reason": "偽物の票"},
                                     **({"trust": trust, "reasons": why} if self.trust else {})))]
+        elif self.qa:
+            args = dict({"text": f"{self.owner} の{self.qa}（偽物のモデルの発言 {len(messages)}）"},
+                        **({"trust": trust, "reasons": why} if self.trust else {}))
+            if self.qa == "ask":
+                args.update(act="question", to=target, topic="目撃")
+            if self.qa == "summary":
+                args["plan"] = "skip"
+            script = [("speak", args)]
         elif self.trust:
             script = [("read_file", {"file_path": "/" + HISTORY_FILE}),
                       ("read_file", {"file_path": "/" + MEETINGS_FILE}),
