@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OFF = Path(sys.argv[1] if len(sys.argv) > 1 else '/home/user/junseokim0103/lies-we-can-see')
 A = OFF / 'mineland/aria'
 sys.path.insert(0, str(ROOT))
-from mineland.aria import map_hint, room_memory, human_view
+from mineland.aria import kill_memory, map_hint, room_memory, human_view
 
 def const(rel, name):
     t = ast.parse((A / rel).read_text())
@@ -83,6 +83,8 @@ m = room_memory.RoomMemory()
 for t, pos in [(0, (107, 65, 124)), (200, (104, 65, 114)), (600, (118, 65, 114)), (900, (118, 65, 112))]:
     m.update(t, pos, 0)
 block(m.text())
+h('### 3-4b. 自分のしたキル（② kill_memory。インポスターだけ。計画・移動・タスク・通報・振り返りに足す）')
+block(kill_memory.kills_text([{'kind': 'kill', 'tick': 1000, 'data': {'victim': 'Steve', 'place': 'Weapons'}}], 2900, 'Noah'))
 h('### 3-5. 移動の JS を書かせるときに足す指示（② human_view。codegen の plan に足す）')
 block(human_view.CODEGEN_RULE + '\nSteve was last seen 240 ticks ago at (107.2, 65.0, 123.8) [Reactor]: go to GoalNear(107.2, 65.0, 123.8, 2).')
 

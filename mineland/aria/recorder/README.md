@@ -495,6 +495,17 @@ track.jsonl で実際に立った位置のメドイド）、部屋のつなが�
 Hallway と今いる部屋は入れない）と、その部屋を出てから何秒かを新しい順に見せる。会議の間は数えず（会議の始まりに部屋を出たことにする）、
 会議の後も覚えたまま。行き先の助言は入れない。5 部屋の理由は room_memory.py の先頭を参照。
 
+### kill_memory：探索中のインポスターに自分のしたキルを見せる（② `parity` / `full` で入る。`--no-kill-memory` で外す）
+
+公式は、成功したキルをどの判断にも渡さない（planner に渡るのは見送ったキルだけ。死亡者の一覧は名前だけ）。parity の 21 キルでは、
+キルの後の計画の理由で自分のキルに触れたのは 168 回中 1 回だった。計画・移動・タスク・通報・振り返りの状況の説明に、事実だけを足す：
+
+    [YOUR KILLS] (what you did yourself; only you know this)
+      You killed: Steve, in Weapons, 95 s ago; body not reported yet
+
+元は本人の `history.jsonl`（会議の AI が読む history.log と同じ中身）。会議の後も残る。どう動くべきかは書かない（それは kill_site の ③）。
+12/24 より前の parity の試合には入っていないので、分けて集計する（`system/condition.json` の項目に `no_kill_memory` があるかでわかる）。
+
 ### mission_progress：インポスターに見せるタスクの進み具合（既定で直す。`--official-progress` で正確な数）
 
 公式はクルー全体のタスクを「最初のクルーの数 × 3」と決め打ちして、残りの数を引いて「終わった数」にする。

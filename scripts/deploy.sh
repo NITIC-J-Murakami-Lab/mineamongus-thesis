@@ -9,7 +9,7 @@ FILES=(
   mineland/aria/human_view.py mineland/aria/report_fix.py mineland/aria/crew_watch.py
   mineland/aria/js_watch.py mineland/aria/mission_progress.py mineland/aria/conditions.py
   mineland/aria/crew_tasks.py mineland/aria/roles.py mineland/aria/map_hint.py
-  mineland/aria/room_memory.py mineland/aria/fake_task.py mineland/aria/brain_meeting.py
+  mineland/aria/room_memory.py mineland/aria/kill_memory.py mineland/aria/fake_task.py mineland/aria/brain_meeting.py
   mineland/aria/meeting_log.py mineland/aria/datapack_fixes.py mineland/aria/surveillance_fix.py
   mineland/aria/kill_site.py mineland/aria/patrol.py mineland/aria/hunt.py mineland/aria/batch.py mineland/aria/shutdown.py
   mineland/aria/evolve.py mineland/aria/cost.py mineland/aria/human_play.py brain/core.py brain/meeting_server.py

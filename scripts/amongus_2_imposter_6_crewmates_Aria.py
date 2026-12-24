@@ -214,6 +214,9 @@ def parse_arguments():
     parser.add_argument("--no-room-memory", action="store_true", default=False,
                         help="探索中に自分が最近いた部屋（直近 5 部屋と、出てから何秒か）を見せるのをやめる"
                              "（公式にはない）。mineland/aria/room_memory.py を参照")
+    parser.add_argument("--no-kill-memory", action="store_true", default=False,
+                        help="インポスターに、探索中も自分のしたキル（相手・部屋・何秒前・通報されたか）を見せるのをやめる"
+                             "（公式にはない）。mineland/aria/kill_memory.py を参照")
     parser.add_argument("--no-map-hint", action="store_true", default=False,
                         help="探索中にマップの説明（部屋ごとの歩ける点・部屋のつながり・今いる部屋）を見せるのをやめる"
                              "（公式は部屋の名前だけ）。mineland/aria/map_hint.py を参照")
@@ -963,6 +966,13 @@ if not args.no_room_memory and not args.wander:
           "出てから何秒か）を見せる")
 else:
     print("[RoomMemory] 最近いた部屋は見せない")
+# 自分のしたキル（mineland/aria/kill_memory.py。インポスターだけ。事実だけで、どう動くかは書かない）
+if not args.no_kill_memory and not args.wander:
+    from mineland.aria import kill_memory
+    _km = kill_memory.install(agents[:active_agents], history_dir)
+    print(f"[KillMemory] {', '.join(_km) or '誰も'}：探索中も自分のしたキル（相手・部屋・何秒前・通報されたか）を見せる")
+else:
+    print("[KillMemory] 自分のしたキルは見せない（公式どおり）")
 
 # ── インポスターの探索：タスクの場所を巡回する（mineland/aria/patrol.py） ──
 if not args.official_explore and not args.wander:
