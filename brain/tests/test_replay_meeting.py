@@ -241,3 +241,49 @@ def test_crew_tips_reach_only_the_crew(game, tmp_path):
     assert (opts["crew_style"], opts["imposter_style"], opts["tips_version"]) == ("tips", "minimal", 0)
     assert seen and all(st == "tips" and core.DEFAULT_TIPS["crewmate"][0] in tx for st, tx in seen.values())
     assert set(seen) <= {p for p, r in ROLES.items() if r == "crewmate"}
+
+
+def run_tips(game, out, *args):
+    """デモを 1 回回し、(名前 → system に入った tips の版の文, replay.json, summary.md) を返す"""
+    import core
+    seen, reals = {}, (core.crew_prompt, core.imposter_prompt)
+
+    def crew(name, style="minimal", tips_text="", *a, **k):
+        seen[name] = tips_text if style == "tips" else ""
+        return reals[0](name, style, tips_text, *a, **k)
+
+    def imp(name, mate, style="minimal", tips_text="", *a, **k):
+        seen[name] = tips_text if style == "tips" else ""
+        return reals[1](name, mate, style, tips_text, *a, **k)
+    try:
+        core.crew_prompt, core.imposter_prompt = crew, imp
+        assert rm.main([str(game), "--meeting", "2", "--fake", "--free-time", "1", "--out", str(out), *args]) == 0
+    finally:
+        core.crew_prompt, core.imposter_prompt = reals
+    (mdir,) = list(out.iterdir())
+    return (seen, json.loads((mdir / "rep1" / "replay.json").read_text(encoding="utf-8")),
+            (mdir / "summary.md").read_text(encoding="utf-8"))
+
+
+def test_imposter_tips_with_its_own_version(game, tmp_path):
+    import core
+    v = {h["version"]: h["tips"] for h in json.loads((rm.BRAIN / "tips" / "imposter.json").read_text(encoding="utf-8"))["history"]}
+    seen, rec, md = run_tips(game, tmp_path / "both", "--crew-style", "tips", "--tips-version", "0",
+                             "--imposter-style", "tips", "--imposter-tips-version", "10")
+    assert core.DEFAULT_TIPS["crewmate"][0] in seen["James"]
+    assert all(v[10][0] in seen[p] and core.DEFAULT_TIPS["crewmate"][0] not in seen[p] for p in ("Jason", "Olivia"))
+    assert "tips：クルー 版 0・インポスター 版 10" in md and rec["game_options"]["imposter_tips_version"] == 10
+
+
+def test_imposter_tips_only(game, tmp_path):
+    import core
+    seen, _, md = run_tips(game, tmp_path / "imp", "--imposter-style", "tips", "--tips-version", "0")
+    assert seen["James"] == "" and all(core.DEFAULT_TIPS["imposter"][0] in seen[p] for p in ("Jason", "Olivia"))
+    assert "tips：クルー なし・インポスター 版 0" in md
+
+
+def test_unknown_tips_version_stops_before_running(game, tmp_path):
+    with pytest.raises(SystemExit, match="版 99 がない"):
+        rm.main([str(game), "--meeting", "2", "--fake", "--out", str(tmp_path / "x"), "--imposter-style", "tips",
+                 "--imposter-tips-version", "99"])
+    assert not (tmp_path / "x").exists()

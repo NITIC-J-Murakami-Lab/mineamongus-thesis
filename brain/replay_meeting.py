@@ -669,7 +669,11 @@ def main(argv=None) -> int:
     ap.add_argument("--max-writers", type=int, default=None,
                     help="同時に発言を作れる人数（省略すると会議サーバーの既定。0 で上限なし＝以前の動き）")
     ap.add_argument("--crew-style", choices=["minimal", "tips"], default="minimal",
-                    help="クルーに tips（戦略のヒント）を渡すか。インポスターはいつも minimal（ヒントなし）")
+                    help="クルーに tips（戦略のヒント）を渡すか")
+    ap.add_argument("--imposter-style", choices=["minimal", "tips"], default="minimal",
+                    help="インポスターに tips（嘘のつき方のヒント）を渡すか。省略すると渡さない")
+    ap.add_argument("--imposter-tips-version", type=int, default=None,
+                    help="インポスターの tips の版（省略すると --tips-version と同じ番号）")
     ap.add_argument("--tips-version", type=int, default=None,
                     help="tips の何番の版を使うか（省略すると最新。比べるときは固定する。版 0 は手書きの初期の 6 項目）")
     ap.add_argument("--tips-dir", default=None, help="tips の置き場所（<役職>.json。省略すると brain/tips）")
@@ -721,13 +725,22 @@ def main(argv=None) -> int:
         options.update(embed_records=False, bid_effort=None)
     if a.no_emergency:
         options["emergency"] = False
-    if a.crew_style == "tips":
-        options.update(crew_style="tips", tips_version=a.tips_version,
+    tips_note = "なし"
+    if "tips" in (a.crew_style, a.imposter_style):
+        options.update(crew_style=a.crew_style, imposter_style=a.imposter_style, tips_version=a.tips_version,
+                       imposter_tips_version=a.imposter_tips_version,
                        tips_dir=str(Path(a.tips_dir).resolve()) if a.tips_dir else None)
+        import core  # noqa: PLC0415
+        roles = _server().GameOptions(**options).tips_roles()
+        _, vers = core.load_tips_file(Path(a.tips_dir) if a.tips_dir else BRAIN / "tips", None, roles)   # ない版ならここで止まる
+        tips_note = "・".join(f"{ROLE_JA[r]} " + (f"版 {vers[r]}" if r in roles else "なし") for r in ("crewmate", "imposter"))
+    elif a.imposter_tips_version is not None:
+        raise SystemExit("--imposter-tips-version は --imposter-style tips と一緒に使う")
     notes = {}
     for label, d in variants:
         prompt_render.set_prompts_dir(d)
         notes[label] = f"{d}（版 {prompt_render.prompts_hash()}" + (f"・質疑型の文 {prompt_render.qa_hash()}" if a.floor == "qa" else "") + "）"
+        notes[label] += f"。tips：{tips_note}"
         if a.floor == "qa":
             import qa_floor  # noqa: PLC0415
             qa_floor.warm()     # 書き間違いがあれば、回し始める前にここで止まる

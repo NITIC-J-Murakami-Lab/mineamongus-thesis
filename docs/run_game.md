@@ -460,7 +460,12 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 ```
 
 **クルーにだけ戦略のヒントを渡す（12/22 から）**：`--crew-style tips --tips-version 0` で、クルーの文面に tips（`brain/tips/crewmate.json` の版。版 0 は手書きの初期の 6 項目）が入る。
-インポスターはいつもヒントなし（minimal）。試合の `--brain-crew-style tips --brain-tips-version 0` と同じ文面になる。比べるときは版を固定する。
+インポスターは、何も付けなければヒントなし（minimal）。試合の `--brain-crew-style tips --brain-tips-version 0` と同じ文面になる。比べるときは版を固定する。
+
+**インポスターにも渡す（12/25 から）**：`--imposter-style tips` を足すと、インポスターの文面に嘘のつき方の tips（`brain/tips/imposter.json`）が入る。
+版は `--imposter-tips-version`（省略すると `--tips-version` と同じ番号、どちらもなければ最新）。クルーと別に選べる。クルーだけ・インポスターだけ・両方・なし、のどれもできる。
+使った版は、開始時の表示、`summary.md` のプロンプトの行、`replay.json` の `options` に残る。
+版 0 は手書きの初期の 6 項目。版 1〜10 は、以前の会議のデモでコーチが書き直したもの。
 
 **緊急会議（12/23 から）**：死体の通報ではなくボタンで開かれた会議では、会議サーバーが次のことをする（`brain/emergency.py`。試合でもデモでも同じ。通報の会議は変わらない）。
 

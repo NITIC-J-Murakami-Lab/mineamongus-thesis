@@ -152,21 +152,28 @@ def tips_path(tips_dir: Path, role: str) -> Path:
     return tips_dir / f"{role}.json"
 
 
-def load_tips_file(tips_dir: Path, version: int | None) -> tuple[dict[str, list[str]], dict[str, int]]:
-    """tips_dir の最新の版（または version の版）を読む。ファイルがない役職は初期の6項目（版0）"""
+def load_tips_file(tips_dir: Path, version: int | None,
+                   by_role: Optional[dict[str, int | None]] = None) -> tuple[dict[str, list[str]], dict[str, int]]:
+    """tips_dir の最新の版（または version の版）を読む。ファイルがない役職は初期の6項目（版0）。
+    by_role を渡すと、そこに書いた役職だけを、書いた版（None なら最新）で読む（ほかの役職は初期の6項目のまま）"""
     tips = {r: list(t) for r, t in DEFAULT_TIPS.items()}
     versions = {"crewmate": 0, "imposter": 0}
     for role in ("crewmate", "imposter"):
         path = tips_path(tips_dir, role)
+        if by_role is not None and role not in by_role:
+            continue
+        want = version if by_role is None else by_role[role]
         if not path.exists():
+            if by_role is not None and want:
+                raise SystemExit(f"{path} がないので、版 {want} は使えない")
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
-        if version is None:
+        if want is None:
             entry = data["history"][-1]
         else:
-            hits = [h for h in data["history"] if h["version"] == version]
+            hits = [h for h in data["history"] if h["version"] == want]
             if not hits:
-                raise SystemExit(f"{path} に版 {version} がない（ある版: {[h['version'] for h in data['history']]}）")
+                raise SystemExit(f"{path} に版 {want} がない（ある版: {[h['version'] for h in data['history']]}）")
             entry = hits[0]
         tips[role] = list(entry["tips"])
         versions[role] = entry["version"]

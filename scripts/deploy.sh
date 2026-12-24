@@ -23,6 +23,9 @@ FILES=(
 # 会議のプロンプト（brain/prompts/ の .poml など）は、git にあるものを全部入れる
 # 試し版（brain/prompts_try/）も同じ
 while IFS= read -r f; do FILES+=("$f"); done < <(git ls-files brain/prompts brain/prompts_try)
+# tips（brain/tips/*.json）。コンテナの中のものと違うときは、上書きする前に <名前>.bak-<日時> に残す
+TIPS=()
+while IFS= read -r f; do TIPS+=("$f"); FILES+=("$f"); done < <(git ls-files 'brain/tips/*.json')
 # 入れる先のフォルダ（コンテナの中に先に作っておく）
 DIRS=()
 while IFS= read -r d; do DIRS+=("/root/MineLand/$d"); done < <(printf '%s\n' "${FILES[@]}" | xargs -n1 dirname | sort -u)
@@ -32,6 +35,15 @@ CONTAINERS=("$@")
 
 for c in "${CONTAINERS[@]}"; do
   docker exec "$c" mkdir -p "${DIRS[@]}"
+  for f in "${TIPS[@]}"; do
+    here=$(sha1sum "$f" | cut -d' ' -f1)
+    there=$(docker exec "$c" sha1sum "/root/MineLand/$f" 2>/dev/null | cut -d' ' -f1 || true)
+    if [ -n "$there" ] && [ "$here" != "$there" ]; then
+      bak="$f.bak-$(date +%Y%m%d-%H%M%S)"
+      docker exec "$c" cp "/root/MineLand/$f" "/root/MineLand/$bak"
+      echo "[$c] 前の tips を残した: $bak"
+    fi
+  done
   for f in "${FILES[@]}"; do
     docker cp "$f" "$c:/root/MineLand/$f"
   done

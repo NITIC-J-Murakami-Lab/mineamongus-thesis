@@ -112,6 +112,7 @@ class GameOptions(BaseModel):
     max_wait: float = 60.0        # 429 の待ち時間がこれ（秒）を超えたらあきらめる（会議は実際の時間で進むため）
     tips_dir: Optional[str] = None
     tips_version: Optional[int] = None   # tips_dir の何番の版を使うか（省略すると最新。評価で版を固定するとき）
+    imposter_tips_version: Optional[int] = None   # インポスターの版（省略すると tips_version と同じ番号）
     # 挙手制（core.FloorRules）。floor = "order" なら試合側が決めた順番で話す（以前の動き）
     floor: Literal["order", "bid", "free", "qa"] = "order"
     floor_nominate_bonus: float = 3.0
@@ -139,6 +140,12 @@ class GameOptions(BaseModel):
     # 人間のプレイヤー（試合側の --human-name）。プレイヤーとして数え、チャットの発言は会議の記録に入れるが、
     # このサーバーは代わりに話さない・投票しない・信頼度を聞かない
     humans: list[str] = Field(default_factory=list)
+
+    def tips_roles(self) -> dict[str, Optional[int]]:
+        """tips を渡す役職 → 使う版（None なら最新）"""
+        imp = self.imposter_tips_version if self.imposter_tips_version is not None else self.tips_version
+        return {r: v for r, st, v in (("crewmate", self.crew_style, self.tips_version),
+                                      ("imposter", self.imposter_style, imp)) if st == "tips"}
 
     def floor_rules(self) -> "core.FloorRules":
         return core.FloorRules(nominate_bonus=self.floor_nominate_bonus, repeat_penalty=self.floor_repeat_penalty,
@@ -350,7 +357,7 @@ class Game:
         self.trust_lock = threading.Lock()
         self.trust_started: set = set()      # 会議の始めの信頼度を聞き終えた会議の番号
         tips_dir = Path(self.opts.tips_dir) if self.opts.tips_dir else Path(__file__).resolve().parent / "tips"
-        tips, self.tips_versions = core.load_tips_file(tips_dir, self.opts.tips_version)
+        tips, self.tips_versions = core.load_tips_file(tips_dir, None, self.opts.tips_roles())
         self.tips_text = {r: core.render_tips(r, tips[r]) for r in tips}
         (self.root / "system" / "brain").mkdir(parents=True, exist_ok=True)
         # この試合で会議サーバーが使ったトークン（試合側が終わりに読み、cost.json に足す。mineland/aria/cost.py）
