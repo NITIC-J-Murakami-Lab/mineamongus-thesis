@@ -49,6 +49,8 @@ ITEMS: Tuple[Item, ...] = (
          "タスクのふり（偽タスクの座標が渡っていない）"),
     Item("official_sight", ("--official-sight",), (True, False, False, False), "①",
          "見え方の判定（observation_utils.js：向きの南北が逆・死体を狙う高さ・raycast の例外で見える扱い）"),
+    Item("official_flee", ("--official-flee",), (True, False, False, False), "①",
+         "キルの後に逃げると決めても、2 ステップ後に同じ死体の通報を聞かれて打ち消される（10% のはずの自己通報が半分以上になる）"),
     # ② 条件をそろえる
     Item("human_view", ("--human-view",), (False, False, True, True), "②",
          "人間と同じ見え方（見えている人と死体だけ・JS の bot も）"),

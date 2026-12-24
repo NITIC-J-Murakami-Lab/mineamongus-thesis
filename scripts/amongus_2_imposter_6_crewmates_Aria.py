@@ -214,6 +214,9 @@ def parse_arguments():
     parser.add_argument("--no-room-memory", action="store_true", default=False,
                         help="探索中に自分が最近いた部屋（直近 5 部屋と、出てから何秒か）を見せるのをやめる"
                              "（公式にはない）。mineland/aria/room_memory.py を参照")
+    parser.add_argument("--official-flee", action="store_true", default=False,
+                        help="キルの後に逃げると決めても、すぐ同じ死体の通報を考え直す公式の動きのままにする。"
+                             "mineland/aria/flee_fix.py を参照")
     parser.add_argument("--no-kill-memory", action="store_true", default=False,
                         help="インポスターに、探索中も自分のしたキル（相手・部屋・何秒前・通報されたか）を見せるのをやめる"
                              "（公式にはない）。mineland/aria/kill_memory.py を参照")
@@ -988,6 +991,15 @@ if not args.official_report:
     print("[Report] 通報の JS を直す：足の高さで死体に近づき、3.5 ブロック以内で REPORT を右クリック（成立するまで最大 3 回）")
 else:
     print("[Report] 通報の JS は公式のまま（--official-report）")
+
+# ── キルの後の「逃げる」が通報で打ち消されるのを直す（mineland/aria/flee_fix.py） ──
+if not args.official_flee and not args.wander:
+    from mineland.aria import flee_fix
+    _ff = flee_fix.install(agents[:active_agents])
+    print(f"[FleeFix] {', '.join(_ff) or '誰も'}：キルの後に逃げると決めたら、死体から {flee_fix.LEFT_RADIUS:.0f} ブロック離れるか "
+          f"{flee_fix.HOLD_TICKS} tick たつまで、その死体の通報は考えない（最初の 10% の自己通報はそのまま）")
+else:
+    print("[FleeFix] キルの後の動きは公式のまま")
 
 # ── キルの後：現場から逃げ、しばらく近づかない（mineland/aria/kill_site.py） ──
 if args.kill_escape and not args.wander:

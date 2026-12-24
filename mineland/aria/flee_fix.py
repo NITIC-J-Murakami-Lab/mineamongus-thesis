@@ -1,0 +1,97 @@
+"""キルの後に「逃げる」と決めたのに、すぐ通報に切り替わるのを直す（既定で入る。--official-flee で公式のまま。①）。
+
+公式の aria_agent.run は、キルの直後に死体が近くにあると、確率 self_report_probability（10%）で通報するかを考え、
+残りの 90% は逃げる。ところが逃げると決めた時点で _last_mode が EXPLORE に変わり、次に呼ばれたとき（2 ステップ後）は
+まだ死体のそばなので、同じ死体について「通報するか」を LLM に聞く。通報と答えると、逃げる JS が通報の JS に替わる。
+parity の試合では、キルした本人の通報 11 回のうち 8 回がこの流れだった（10% のはずの自己通報が半分以上になっていた）。
+
+直し方：逃げると決めたときに近くにあった死体は、次のどちらかまで「近くに死体がある」に数えない。
+  - 死体から left_radius 以上離れた（その後に戻ってくれば、今までどおり LLM が決める）
+  - hold_ticks たった（逃げる先に行けず、近くに留まっているとき）
+変えないもの：最初の 10%、ほかの死体、クルー、planner が自分で report を選んだとき。指示の文は足さない。
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+from dataclasses import dataclass, field
+from typing import Any, List, Sequence, Tuple
+
+LEFT_RADIUS = 15.0   # 公式が死体を見つける距離は 10。境目で行き来して何度も聞かないよう、少し広くする
+HOLD_TICKS = 600     # 30 秒
+SAME_CORPSE = 1.5    # 観測ごとの位置のずれ
+
+
+def _hdist(a, b) -> float:
+    return math.hypot(a[0] - b[0], a[2] - b[2])
+
+
+@dataclass
+class _Hold:
+    name: str
+    held: List[Tuple[Tuple[float, float, float], int]] = field(default_factory=list)   # (死体の位置, 逃げると決めた tick)
+    state: Any = None        # この run で死体が近くにあると答えたときの観測
+
+    def update(self, state: Any) -> None:
+        """離れた死体と、時間のたった死体を外す"""
+        tick, me = int(getattr(state, "tick", 0) or 0), getattr(state, "own_position", None)
+        keep = []
+        for pos, t0 in self.held:
+            if tick - t0 >= HOLD_TICKS:
+                print(f"[FleeFix] {self.name}: {HOLD_TICKS} tick たったので、近くの死体をまた通報の判断に入れる")
+            elif me is not None and _hdist(me, pos) >= LEFT_RADIUS:
+                print(f"[FleeFix] {self.name}: 死体から離れた（次に近くで見たら、通報するかを考える）")
+            else:
+                keep.append((pos, t0))
+        self.held = keep
+
+    def visible(self, state: Any) -> Any:
+        """待っている死体を除いた観測（元の観測は変えない）"""
+        cs = list(getattr(state, "visible_corpses", None) or [])
+        left = [c for c in cs if not any(_hdist(c.position, p) <= SAME_CORPSE for p, _ in self.held)]
+        if len(left) == len(cs):
+            return state
+        out = copy.copy(state)
+        out.visible_corpses = left
+        return out
+
+
+def _wrap(agent: Any, name: str) -> bool:
+    ad, run = getattr(agent, "env_adapter", None), getattr(agent, "run", None)
+    near = getattr(ad, "has_nearby_corpse", None)
+    if not callable(run) or not callable(near) or getattr(near, "_flee_fix", False):
+        return False
+    h = _Hold(name)
+
+    def has_nearby_corpse(game_state):
+        h.update(game_state)
+        res = near(h.visible(game_state))
+        if res:
+            h.state = game_state
+        return res
+
+    def run_fixed(*a, **k):
+        h.state = None
+        before = getattr(agent, "_last_mode", None)
+        action = run(*a, **k)
+        # 公式は、死体が近くにあるとき、逃げる（EXPLORE）か通報の判断（REPORT）のどちらかで必ず return する
+        if h.state is not None and before == "KILL" and getattr(agent, "_last_mode", None) == "EXPLORE":
+            tick, st = int(getattr(h.state, "tick", 0) or 0), h.state
+            for c in getattr(st, "visible_corpses", None) or []:
+                if st.own_position is None or _hdist(c.position, st.own_position) < LEFT_RADIUS:
+                    h.held.append((tuple(c.position), tick))
+            print(f"[FleeFix] {name}: 逃げると決めたので、離れるまで（長くて {HOLD_TICKS} tick）この死体の通報は考えない")
+        return action
+
+    has_nearby_corpse._flee_fix = True  # type: ignore[attr-defined]
+    run_fixed.__dict__.update(getattr(run, "__dict__", {}))
+    ad.has_nearby_corpse = has_nearby_corpse
+    agent.run = run_fixed
+    return True
+
+
+def install(agents: Sequence[Any]) -> List[str]:
+    """インポスターだけに取り付ける"""
+    return [getattr(a, "bot_name", "?") for a in agents
+            if getattr(a, "role", None) == "imposter" and _wrap(a, getattr(a, "bot_name", "?"))]
