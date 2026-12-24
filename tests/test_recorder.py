@@ -1203,3 +1203,43 @@ def test_self_move_ends_sighting_quietly(hist):
     ends = [x for x in hist.read_jsonl(hist.system_dir("Steve") / "history.jsonl") if x["kind"] == SEEN_END]
     assert [(e["data"]["player"], e["data"]["last_tick"]) for e in ends] == [("Noah", 100)]
     assert ("100", "Cafeteria", "目撃", "Cafeteria で Noah を見た") in log_rows(hist, "Steve")
+
+
+def emergency_game(hist, calls):
+    names = ["Olivia", "Steve", "James"]
+
+    def memory():
+        return NS(add_module_entry=lambda module, entry: None)
+    agents = [NS(_last_mode=None, kill_module=NS(_current_target=None), planner=NS(_history=[]), memory=memory()) for _ in names]
+    ev = [("meeting_start", {"trigger": "emergency"})]
+    frames = [[state(1000, HALL), state(1000, ADMIN), state(1000, ADMIN)],
+              [state(1200, (88, 66, 76)), state(1200, ADMIN), state(1200, ADMIN)],
+              [state(1210, CAFE, phase=1, events=ev) for _ in names]]
+    env = RecordingEnv(FakeEnv(frames), hist, names=names, agents=agents,
+                       config=RecorderConfig(start_wait_ticks=0, teleport_speed=1e9), adapter_factory=FakeAdapter)
+    env.step([None] * 3)
+    for n, entry in calls:
+        agents[names.index(n)].memory.add_module_entry("emergency", entry)
+    env.step([None] * 3)
+    env.step([None] * 3)
+    env.close()
+    return {n: next(r for r in hist.read_jsonl(hist.system_dir(n) / "history.jsonl") if r["kind"] == "meeting_start") for n in names}
+
+
+def test_history_says_who_opened_the_emergency_meeting(hist):
+    why = "I saw James | near\nthe body"
+    got = emergency_game(hist, [("Steve", {"tick": 1000, "action": "call", "reasoning": "other"}),
+                                ("Olivia", {"tick": 1000, "action": "call", "reasoning": why}),
+                                ("James", {"tick": 1000, "action": "skip", "reasoning": "no"})])
+    # 2 人が開こうとしていたら、ボタンの近くにいた人。理由は本人だけ
+    assert "自分が緊急会議を開いた" in got["Olivia"]["text"] and "I saw James / near the body" in got["Olivia"]["text"]
+    for n in ("Steve", "James"):
+        assert got[n]["text"] == "会議1が始まった（Olivia が緊急会議を開いた）"
+        assert why not in str(got[n]) and "I saw" not in str(got[n])
+    assert all(r["data"]["opener"] == "Olivia" and r["data"]["trigger"] == "emergency" for r in got.values())
+    assert any("自分が緊急会議を開いた" in x for x in (hist.agent_dir("Olivia") / "history.log").read_text(encoding="utf-8").splitlines())
+
+
+def test_unknown_opener_stays_plain(hist):
+    got = emergency_game(hist, [])
+    assert all(r["text"] == "会議1が始まった（緊急会議）" and "opener" not in r["data"] for r in got.values())

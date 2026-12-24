@@ -36,6 +36,10 @@ _VOTE_REVEAL = re.compile(r"\b([A-Za-z0-9_]+) was (?:a|an) (Crewmate|Imposter)\b
 _VOTE_SKIP = re.compile(r"No one was ejected", re.I)
 _PLAYER_CHAT = re.compile(r"<[A-Za-z0-9_]+>")
 
+CALL_WINDOW_TICKS = 1200    # 緊急会議を開くと決めてから始まるまでの上限（brain/emergency.py と同じ）
+BUTTON_POS = (87, 66, 76)   # 緊急会議のボタン（公式の env_adapter.EMERGENCY_BUTTON_POS と同じ）
+
+
 def _raw_corpses(obs: Any) -> list:
     """観測の target_entities の死体（armor_stand）を、in_sight と距離つきで返す（壁越しに見えていないかを後で確かめる用）"""
     out = []
@@ -160,6 +164,10 @@ class RecordingEnv:
         self._errors = 0
         self._lock = threading.Lock()
         self._kill_decisions: Dict[str, List[dict]] = {n: [] for n in self.names}  # キルの実行を決めた記録
+        self._calls: List[tuple] = []                 # (tick, 名前, 理由)：緊急会議を開くと決めた記録
+        self._opener: Optional[tuple] = None          # (会議の tick, (開いた人, 理由) か None)。最後に調べた緊急会議
+        for r in self.recorders.values():
+            r.opener_of = self._opener_of
         # キルの待ち時間（CT）の手がかり。atk_ready は1人ずつで、キルすると数分以内に 1→0 になり、
         # キルのちょうど cooldown_ticks 後に 0→1（atk_ready_up）に戻る
         self._atk_prev: Dict[str, Optional[bool]] = {}
@@ -292,6 +300,9 @@ class RecordingEnv:
                 if module_name == "kill" and isinstance(entry, dict) and entry.get("killable"):
                     with self._lock:
                         self._kill_decisions[name].append(rec)
+                if module_name == "emergency" and isinstance(entry, dict) and entry.get("action") == "call":
+                    with self._lock:
+                        self._calls.append((int(entry.get("tick") or 0), name, str(entry.get("reasoning") or "")))
             except Exception:
                 self._warn(name)
             return orig(module_name, entry, *args, **kwargs)
@@ -301,6 +312,25 @@ class RecordingEnv:
             setattr(mem, "add_module_entry", add_module_entry)
         except Exception:
             self._warn(name)
+
+    def _opener_of(self, tick: int) -> Optional[tuple]:
+        """tick に始まった緊急会議を開いた (人, 理由)。分からなければ None（人間が押したときなど）。
+
+        サーバーは「緊急会議が始まった」としか知らせないので、直前に開くと決めた人とみなす。何人もいたら、始まる直前に
+        ボタンにいちばん近かった人（brain/emergency.py と同じ決め方）。全員の記録で同じ答えにする。"""
+        if self._opener and abs(tick - self._opener[0]) <= 100:
+            return self._opener[1]
+        with self._lock:
+            calls = {n: (t, why) for t, n, why in self._calls if tick - CALL_WINDOW_TICKS <= t <= tick}
+            self._calls = []              # 使い終わった記録を、次の会議に持ち越さない
+
+        def distance(n: str) -> float:
+            pos = next((s["pos"] for s in reversed(self._snaps[n]) if s["phase"] == 0 and s["pos"]), None)
+            return sum((float(a) - b) ** 2 for a, b in zip(pos, BUTTON_POS)) if pos else float("inf")
+
+        who = min(calls, key=distance) if calls else None
+        self._opener = (tick, (who, calls[who][1]) if who else None)
+        return self._opener[1]
 
     def _hook_state_builder(self, i: int, name: str) -> None:
         """エージェントの state_builder._process_event を横から写し取る（元の処理はそのまま呼ぶ）。

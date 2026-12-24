@@ -161,6 +161,7 @@ class ActionRecorder:
         self._meeting_no = 0
         self._meeting_open = False
         self._report_hint: Optional[tuple] = None   # (tick, 通報者, 被害者)。RecordingEnv が reported_id から知らせる
+        self.opener_of: Any = None   # tick → (緊急会議を開いた人, 理由) か None。RecordingEnv が付ける
         self._meeting_reporter: Optional[str] = None  # 今の会議の通報者（分かっていれば）
         self._meeting_wait = 0
         self._last_tick = 0
@@ -739,16 +740,23 @@ class ActionRecorder:
         self._meeting_wait = 0
         self._meeting_no += 1
         n = self._meeting_no
+        opened = (self.opener_of(tick) if trigger == "emergency" and self.opener_of else None) or (None, "")
         if trigger == "report" and who and who[0] == self.name:
             text = f"会議{n}が始まった（自分が{f' {who[1]} の' if who[1] else ''}死体を通報）"
         elif trigger == "report" and who and who[0]:
             text = f"会議{n}が始まった（{who[0]} が{f' {who[1]} の' if who[1] else ''}死体を通報）"
+        elif trigger == "emergency" and opened[0] == self.name:   # 理由は本人の記録にだけ書く
+            why = " ".join(str(opened[1] or "").replace("|", "/").split())
+            text = f"会議{n}が始まった（自分が緊急会議を開いた{f'。開くと決めたときの考え：{why}' if why else ''}）"
+        elif trigger == "emergency" and opened[0]:
+            text = f"会議{n}が始まった（{opened[0]} が緊急会議を開いた）"
         elif trigger == "emergency":
             text = f"会議{n}が始まった（緊急会議）"
         else:
             text = f"会議{n}が始まった"
         self._emit(tick, "meeting_start", text, meeting=n, trigger=trigger,
-                   reporter=who[0] if who else None, victim=who[1] if who else None)
+                   reporter=who[0] if who else None, victim=who[1] if who else None,
+                   **({"opener": opened[0]} if opened[0] else {}))
 
     def _meeting_end(self, tick: int, pos: Optional[Pos]) -> None:
         self._meeting_open = False

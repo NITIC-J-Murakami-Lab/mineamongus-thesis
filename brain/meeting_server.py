@@ -334,6 +334,7 @@ class Meeting:
     qa: Any = None                                # 質疑型の進み具合（qa_floor.QaState）
     dead: Optional[set] = None                    # この会議までに死亡が分かった人（まだ聞いていなければ None）
     emergency: Any = None                         # 緊急会議なら emergency.Emergency（通報の会議なら None）
+    start_unknown: bool = False                   # 通報か緊急会議か分からないと、もう警告したか
     start_tick: Optional[int] = None              # 会議サーバーがこの会議を知った tick
 
 
@@ -432,9 +433,14 @@ class Game:
             m.start_tick = st.tick
         if st.body or st.reporter:
             m.emergency = None
-        elif m.emergency is None and st.tick - m.start_tick <= emergency.START_WINDOW_TICKS:
+        elif m.emergency is None and st.tick - m.start_tick > emergency.RETRY_TICKS:
+            if not m.start_unknown:
+                m.start_unknown = True
+                print(f"!! [会議{m.no}] 通報の会議か緊急会議か、記録から分からなかった（tick {m.start_tick}）。"
+                      "開いた人に理由を話させる処理は動かない", flush=True)
+        elif m.emergency is None:
             try:
-                m.emergency = emergency.find(self.root / "system", self.players, m.start_tick)
+                m.emergency = emergency.find(self.root / "system", self.players, st.tick)
             except Exception as e:  # noqa: BLE001  調べられなくても会議は続ける
                 print(f"[会議{m.no}] 緊急会議かを調べられなかった（{type(e).__name__}: {e}）", flush=True)
             if m.emergency:

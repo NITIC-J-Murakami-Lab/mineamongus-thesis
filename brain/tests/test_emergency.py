@@ -66,7 +66,37 @@ def test_find(tmp_path):
         add(tmp_path, n, "track.jsonl", {"tick": 1995, "pos": pos})
         add(tmp_path, n, "track.jsonl", {"tick": 2000, "pos": [87, 66, 76]})   # 始まると席に移される
     assert emergency.find(s, list(ROLES), 2005).opener == "Olivia"
+    # 会議サーバーへの最初の連絡は、始まってから 300 tick ほど遅れる（長いと 700）
+    assert all(emergency.find(s, list(ROLES), 2000 + lag).opener == "Olivia" for lag in (201, 300, 700))
+    # 終わった会議は、次の会議のものとみなさない
+    add(tmp_path, "Olivia", "history.jsonl", {"tick": 5000, "kind": "meeting_end", "data": {}})
     assert emergency.find(s, list(ROLES), 9000) is None
+
+
+def test_recorded_opener_wins(tmp_path):
+    add(tmp_path, "Noah", "history.jsonl", {"tick": 2000, "kind": "meeting_start", "data": {"trigger": "emergency", "opener": "Steve"}})
+    call(tmp_path, "Olivia", 1900)
+    call(tmp_path, "Steve", 1800, why="mine")
+    em = emergency.find(tmp_path / "system", list(ROLES), 2300)
+    assert (em.opener, em.reason) == ("Steve", "mine")
+
+
+@pytest.mark.parametrize("lag", [300, 700])
+def test_real_delay_still_tells_who_opened(tmp_path, lag):
+    meeting_start(tmp_path, 2000, "emergency")
+    call(tmp_path, "Olivia", 1700)
+    g = start(tmp_path)
+    late = st(tick=2000 + lag)
+    m = g.meeting_for(late)
+    assert "Olivia が緊急会議を開いた" in m.header
+    assert "まず Olivia に、なぜ開いたのか" in ms.system_prompt(g, "Steve", late, "speak")
+
+
+def test_unknown_start_is_warned_once(tmp_path, capsys):
+    g = start(tmp_path)
+    for t in (2000, 2100, 2300, 2400):
+        g.meeting_for(st(tick=t))
+    assert capsys.readouterr().out.count("記録から分からなかった") == 1
 
 
 def test_report_meeting_is_unchanged(tmp_path):

@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Optional
 
 CALL_WINDOW_TICKS = 1200    # 開くと決めてから会議が始まるまでの上限（歩いてボタンを押すまで。手元のログでは 200〜270）
-START_WINDOW_TICKS = 200    # 会議サーバーが会議を知った tick と、記録の meeting_start の tick のずれの上限
+RETRY_TICKS = 200           # 会議サーバーが会議を知ってから、記録が書かれるのを待って探し直す長さ
+SAME_START_TICKS = 100      # 同じ会議の始まりの記録の、人によるずれ（手元のログでは 22 まで）
 BUTTON_POS = (87, 66, 76)   # 緊急会議のボタン（env_adapter.EMERGENCY_BUTTON_POS と同じ）
 
 
@@ -58,9 +59,18 @@ def calls(sysdir: Path, name: str) -> list[dict]:
 
 
 def find(sysdir: Path, names: list[str], tick: int) -> Optional[Emergency]:
-    """tick に始まった会議が緊急会議なら Emergency。通報の会議か、記録から分からなければ None"""
-    starts = [r for n in names for r in _rows(sysdir / n / "history.jsonl", '"meeting_start"')
-              if r.get("kind") == "meeting_start" and abs(int(r.get("tick") or 0) - tick) <= START_WINDOW_TICKS]
+    """tick のときに開かれている会議が緊急会議なら Emergency。通報の会議か、記録から分からなければ None。
+
+    会議の始まりの記録から会議サーバーへの最初の連絡までは、実際の試合で 129〜683 tick かかる（多くは約 300）。
+    だから tick の近くではなく、まだ終わっていない、いちばん新しい会議の始まりを探す"""
+    rows = [r for n in names for r in _rows(sysdir / n / "history.jsonl", '"meeting_')
+            if r.get("kind") in ("meeting_start", "meeting_end") and int(r.get("tick") or 0) <= tick + SAME_START_TICKS]
+    ended = max((int(r["tick"]) for r in rows if r["kind"] == "meeting_end"), default=-1)
+    starts = [r for r in rows if r["kind"] == "meeting_start" and int(r["tick"]) > ended]
+    if not starts:
+        return None
+    last = max(int(r["tick"]) for r in starts)
+    starts = [r for r in starts if last - int(r["tick"]) <= SAME_START_TICKS]
     triggers = {(r.get("data") or {}).get("trigger") for r in starts}
     if "emergency" not in triggers or "report" in triggers:
         return None
@@ -72,6 +82,8 @@ def find(sysdir: Path, names: list[str], tick: int) -> Optional[Emergency]:
             cands.append((n, max(rows, key=lambda r: r["tick"])))
     if not cands:
         return Emergency(start)
+    told = next((d["opener"] for r in starts if (d := r.get("data") or {}).get("opener")), "")
+    cands = [c for c in cands if c[0] == told] or cands      # 記録係が決めた人に合わせる（行動履歴と食い違わない）
     # 何人も開こうとしていたら、始まる直前にボタンにいちばん近かった人
     name, row = cands[0] if len(cands) == 1 else min(cands, key=lambda c: _button_distance(sysdir, c[0], start))
     return Emergency(start, name, str(row.get("reasoning") or "").strip())
