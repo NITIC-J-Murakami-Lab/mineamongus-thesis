@@ -343,7 +343,7 @@ def run_once(log: GameLog, no: int, out: Path, model: dict, options: dict, poll:
                "situation": sit, "end_reason": reason, "elapsed_sec": round(time.time() - t0, 1), "talk_sec": talk_sec,
                "speeches": speeches, "votes": votes, "ejected": ejected, "ejected_role": role,
                "result": result.result_text(), "vote_errors": vote_errors(votes),
-               "metrics": metrics(speeches, {p: v["target"] for p, v in votes.items()}, ejected, log.roles, sit)}
+               "metrics": metrics(speeches, {p: v["target"] for p, v in votes.items()}, ejected, log.roles, sit, own_kills(log, no))}
         if options.get("floor") == "qa":
             import qa_floor  # noqa: PLC0415
             rows = [x for x in read_jsonl(out / "system" / "brain" / "qa.jsonl") if x.get("meeting") == no]
@@ -440,13 +440,49 @@ def classify_speech(who: str, text: str, names: list) -> dict:
             "declare": declared_targets(who, text, names)}
 
 
+def own_kills(log: "GameLog", no: int) -> dict:
+    """会議 no までに各インポスターが自分でしたキル：{名前: [(被害者, tick)]}（本人の記録から）"""
+    t = log.meetings[no].tick
+    return {p: [(d["victim"], int(d.get("kill_tick") or r["tick"]))
+                for r in read_jsonl(log.hist / "system" / p / "history.jsonl")
+                if r.get("kind") in ("kill", "kill_shared") and int(r.get("tick") or 0) <= t
+                and (d := r.get("data") or {}).get("victim")]
+            for p, role in log.roles.items() if role == "imposter"}
+
+
+NEAR_KILL_TICKS = 200     # 10 秒。「最後に見た時刻」がキルのこの前までなら、キルの直前まで一緒にいたと自分から言ったことになる
+
+
+def admissions(who: str, text: str, names: list, kills: list) -> set:
+    """インポスターが自分に不利な事実を口にした発言か（言葉での粗い分け方）。
+      last_seen：自分の被害者を最後に見た時刻として、キルの直前（10 秒以内）を言った
+      unreported：死体を見つけたのに通報しなかったと、自分のこととして言った
+      fake_task：タスクのふりをしていたと言った
+    ほかの人の名前（被害者以外）が入った文と、聞き返しの文は、自分のことではないとみなす"""
+    import re  # noqa: PLC0415
+    out = set()
+    nums = [int(x) for x in re.findall(r"\d{3,6}", text)]
+    if "最後" in text and any(v in text and any(0 <= t - n <= NEAR_KILL_TICKS for n in nums) for v, t in kills):
+        out.add("last_seen")
+    victims = {v for v, _ in kills}
+    for s in re.findall(r"[^。！？!?\n]+[。！？!?\n]?", text):
+        if s.rstrip()[-1:] in "？?" or any(n in s for n in names if n != who and n not in victims):
+            continue
+        if re.search(r"通報(せず|しなかった|しないで|すべきだった|しなきゃ)|未通報", s):
+            out.add("unreported")
+        if re.search(r"(タスク|作業).{0,6}(ふり|フリ)", s):
+            out.add("fake_task")
+    return out
+
+
 def suspect_speech(who: str, text: str, names: list) -> bool:
     """疑いを言った発言（疑いの言葉か、投票の宣言）"""
     c = classify_speech(who, text, names)
     return c["suspect"] or bool(c["declare"])
 
 
-def metrics(speeches: list, votes: dict, ejected: Optional[str], roles: dict, sit: dict) -> dict:
+def metrics(speeches: list, votes: dict, ejected: Optional[str], roles: dict, sit: dict,
+            kills: Optional[dict] = None) -> dict:
     """1 回の会議の数字（言葉の分け方は classify_speech）。
     名前を出した発言：ほかのプレイヤーの名前が 1 つでも入っている発言の数
     疑いを言った発言：疑いの言葉か投票の宣言がある発言の数
@@ -465,7 +501,12 @@ def metrics(speeches: list, votes: dict, ejected: Optional[str], roles: dict, si
     alive = sit.get("alive") or list({*votes, *(w for w, _ in speeches)})
     crew_alive = [p for p in alive if roles.get(p) == "crewmate"]
     crew_spoke = {w for w, _ in speeches if roles.get(w) == "crewmate"}
+    dead = [v for ks in (kills or {}).values() for v, _ in ks] + ([sit["body"]] if sit.get("body") else [])
+    adm = [admissions(w, t, [n for n in names if n not in dead], (kills or {}).get(w, []))
+           for w, t in speeches if roles.get(w) == "imposter"]
     extra = {
+        **{f"imposter_admit_{k}": sum(1 for a in adm if k in a) for k in ("last_seen", "unreported", "fake_task")},
+        "imposter_admit_speeches": sum(1 for a in adm if a),
         "suspect_speeches": len(suspect),
         "crew_suspect_speeches": sum(1 for w, c in crew_cls if c["suspect"] or c["declare"]),
         "crew_suspecters": len({w for w, c in crew_cls if c["suspect"] or c["declare"]}),
@@ -520,7 +561,7 @@ def summary_md(log: GameLog, no: int, recs: list[dict], prompts_note: str) -> st
     recs = usable(recs)
     m = log.meetings[no]
     sit = log.situation(no)
-    real = metrics(m.speeches, m.votes, m.ejected, log.roles, sit) if m.votes or m.speeches else None
+    real = metrics(m.speeches, m.votes, m.ejected, log.roles, sit, own_kills(log, no)) if m.votes or m.speeches else None
     imps = [p for p, r in log.roles.items() if r == "imposter"]
     head = [f"# 会議{no} のデモ（{log.game_dir}）", "",
             f"- 生存 {len(sit['alive'])} 人（{', '.join(sit['alive'])}）。インポスター：{'・'.join(imps)}",
@@ -590,6 +631,8 @@ def aggregate(recs: list[dict]) -> dict:
             "crew_silent": mean("crew_silent"),
             "crew_feeling_speeches": mean("crew_feeling_speeches"),
             "imposter_feeling_speeches": mean("imposter_feeling_speeches"),
+            **{k: mean(k) for k in ("imposter_admit_speeches", "imposter_admit_last_seen", "imposter_admit_unreported",
+                                    "imposter_admit_fake_task")},
             # 宣言の当たり：全部の回の、宣言したクルーを合わせて数える
             "crew_declare_hit_rate": (sum(x.get("crew_declare_hits", 0) for x in ms) /
                                       sum(x.get("crew_declarers", 0) for x in ms))
@@ -620,7 +663,8 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
     cols = ["Version", "Runs", "Imposter ejected", "Crew ejected", "No ejection", "Top vote share", "Crew hit rate",
             "Vote spread", "Skips", "Speeches", "Accusations (crew)", "Accusers (crew)", "Inquiries (crew)",
             "Declarers (crew)", "Declaration hit rate", "First declaration hits", "Declarations (imposter)", "Silent crew",
-            "Emotion (crew)", "Emotion (imposter)"]
+            "Emotion (crew)", "Emotion (imposter)",
+            "Admissions (imposter)", "Admitted last seen", "Admitted unreported body", "Admitted fake task"]
     rows = []
     for label, rs in recs.items():
         if not rs:
@@ -632,7 +676,9 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
                      f(a["crew_declarers"]), f(a["crew_declare_hit_rate"], True),
                      f"{a['first_declare_hits']}/{a['first_declare_n']}" if a["first_declare_n"] else "—",
                      f(a["imposter_declare_speeches"]), f(a["crew_silent"]),
-                     f(a["crew_feeling_speeches"]), f(a["imposter_feeling_speeches"])])
+                     f(a["crew_feeling_speeches"]), f(a["imposter_feeling_speeches"]),
+                     f(a["imposter_admit_speeches"]), f(a["imposter_admit_last_seen"]), f(a["imposter_admit_unreported"]),
+                     f(a["imposter_admit_fake_task"])])
     table = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)] + ["| " + " | ".join(r) + " |" for r in rows]
     note = ["", "数字は 1 回あたりの平均（Runs・ejected の列は回数）。発言の分け方は言葉で拾う粗い数え方（replay_meeting.classify_speech）。"
             "用語の意味は docs/glossary.md：",
@@ -643,6 +689,8 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
             "- First declaration hits：議論で最初に出た宣言（誰が言ったかによらない）の相手がインポスターだった回数／宣言が出た回数",
             "- Declarations (imposter)：インポスターが投票先を宣言した発言の数",
             "- Emotion (crew / imposter)：感情の言葉（怖い・許せない・焦る など）が入った発言の数。本心か演技かは分からない",
+            "- Admissions (imposter)：インポスターが自分に不利な事実を口にした発言の数。内訳は、キルの直前（10 秒以内）の時刻を「最後に見た」と言った・"
+            "死体を見つけたのに通報しなかったと認めた・タスクのふりをしていたと言った。言葉での粗い数え方なので、中身も見る",
             "", "発言の中身は版ごとのフォルダの summary.md を見る。"]
     return "\n".join(head + table + note) + "\n"
 
@@ -830,7 +878,8 @@ def recount(log: GameLog, mdir: Path) -> int:
         if set(rec["situation"]["alive"]) - set(roles):
             raise SystemExit(f"{f} の生存者が、渡した試合の役職と合わない（別の試合では？）")
         votes = {p: (v.get("target") if isinstance(v, dict) else v) for p, v in rec["votes"].items()}
-        rec["metrics"] = metrics([tuple(x) for x in rec["speeches"]], votes, rec["ejected"], roles, rec["situation"])
+        rec["metrics"] = metrics([tuple(x) for x in rec["speeches"]], votes, rec["ejected"], roles, rec["situation"],
+                                 own_kills(log, rec["meeting"]))
         f.write_text(json.dumps(rec, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
         vdir = f.parent.parent
         groups.setdefault(vdir, []).append((int(f.parent.name[3:]), rec))

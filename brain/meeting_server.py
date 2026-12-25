@@ -1098,7 +1098,8 @@ def qa_next(g: Game, st: MeetingState, t0: float) -> FloorResponse:
                 who_all = [p for p in q.order if p in alive]
                 q.order = []
                 with ThreadPoolExecutor(max_workers=max(1, len(who_all))) as ex:
-                    rs = list(ex.map(lambda p: turn(p, "testimony", qa_floor.text("testimony", no=m.no, name=p, body=st.body or ""),
+                    rs = list(ex.map(lambda p: turn(p, "testimony", qa_floor.text("testimony", no=m.no, name=p, body=st.body or "",
+                                                                                    imposter=g.roles[p] == "imposter"),
                                                     commit=False), who_all))
                 q.outbox = list(zip(who_all, rs))
             while q.outbox:

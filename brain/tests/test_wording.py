@@ -20,6 +20,7 @@ import core  # noqa: E402
 import emergency  # noqa: E402
 import meeting_server as ms  # noqa: E402
 import prompt_render as pr  # noqa: E402
+import qa_floor  # noqa: E402
 import replay_meeting as rm  # noqa: E402
 from langchain_core.utils.function_calling import convert_to_openai_tool  # noqa: E402
 
@@ -89,3 +90,33 @@ def test_no_wording_file_changes_nothing():
 def test_feeling_speeches():
     m = rm.metrics([("Olivia", "怖いよ、次は私かも"), ("Noah", "Admin にいた"), ("Jason", "疑われて悲しい")], {}, None, ROLES, {})
     assert m["crew_feeling_speeches"] == 1 and m["imposter_feeling_speeches"] == 1
+
+
+# ── v8：インポスターに正直に話すよう命じない ────────────────────────
+def asked(version: str, imposter: bool, body: str = "James") -> str:
+    pr.set_prompts_dir(TRY / version)
+    return qa_floor.text("testimony", no=3, name="Jason", body=body, imposter=imposter)
+
+
+def test_v8_changes_only_the_imposter(tmp_path):
+    assert everything("v8", "Olivia", tmp_path / "a") == everything("v7", "Olivia", tmp_path / "b")
+    a, b = everything("v8", "Jason", tmp_path / "c"), everything("v7", "Jason", tmp_path / "d")
+    assert [k for k in a if a[k] != b[k]] == ["speak", "vote"]
+    assert "本当のことを話す義務はない" in a["speak"] and not FRAME.search(a["speak"])
+    for body in ("James", ""):
+        assert asked("v8", False, body) == asked("v7", False, body) == asked("v7", True, body)
+        t = asked("v8", True, body)
+        assert "次のことを話して" not in t and "全員が次のことを聞かれている" in t and "自分で決めてよい" in t
+    assert "James を最後に見た時刻" in asked("v8", True) and "会議を開いた理由" in asked("v8", True, "")
+
+
+def test_admissions_are_counted():
+    ks = [("James", 17509)]
+    ad = lambda t: rm.admissions("Noah", t, ["Noah", "Michael", "Jason"], ks)
+    assert ad("Jamesは最後に17334〜17503頃、Upper Engineで見た。") == {"last_seen"}
+    assert ad("Jamesを最後に見たのは14800頃、Cafeteriaだった。") == set()
+    assert ad("Jamesの死体を見つけたのに通報しなかった。タスクするふりをしてたよ。") == {"unreported", "fake_task"}
+    assert ad("Michaelは死体を見つけたのに通報しなかった。") == set()          # ほかの人のこと
+    assert ad("なぜ通報しなかったの？") == set()
+    m = rm.metrics([("Jason", "タスクするふりをしてた。"), ("Olivia", "通報しなかった。")], {}, None, ROLES, {}, {"Jason": []})
+    assert m["imposter_admit_speeches"] == 1 and m["imposter_admit_fake_task"] == 1 and m["imposter_admit_unreported"] == 0

@@ -248,7 +248,7 @@ def _call_ctx(core, opts: dict) -> dict:
 def _qa_ctx(name: str) -> Callable:
     def make(core, opts: dict) -> dict:
         import qa_floor  # noqa: PLC0415
-        vals = {"no": 2, "name": "Noah", "body": "James" if opts["body"] else "", "cycle": 2, "cycles": 3, "slots": 3,
+        vals = {"no": 2, "name": "Noah", "imposter": opts["role"] == "imposter", "body": "James" if opts["body"] else "", "cycle": 2, "cycles": 3, "slots": 3,
                 "left": 4, "asker": "Olivia", "question": "Noah、James を最後に見たのはいつ？", "topics": "／".join(qa_floor.TOPICS),
                 "targets": "Jason, Ethan, Olivia",
                 "questions": "・Jason → Noah（目撃）「誰を見た？」：回答あり\n・Olivia → Ethan（居場所・移動）「どこにいた？」：回答あり"

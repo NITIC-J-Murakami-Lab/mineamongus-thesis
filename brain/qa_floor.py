@@ -31,7 +31,7 @@ PASS_LIMIT = 2      # この人数が続けてパスしたら、挙手の内容�
 TEMPLATES = {
     "rule": (),
     "opening": ("no", "name"),
-    "testimony": ("no", "name", "body"),
+    "testimony": ("no", "name", "body", "imposter"),   # imposter を使うのは v8 から（今の文は役割で変えない）
     "ask": ("no", "name", "cycle", "cycles", "questions"),
     "answer": ("no", "name", "asker", "question"),
     "summary": ("no", "name", "left"),
@@ -47,8 +47,8 @@ def text(template: str, **values) -> str:
 
 def warm() -> None:
     """全部のテンプレートを先に展開しておく（会議の途中で待たないように。書き間違いもここで分かる）"""
-    jobs = [(n, {k: v if k in ("body", "questions") else "x" for k in keys}) for n, keys in TEMPLATES.items()
-            for v in (("", "x") if {"body", "questions"} & set(keys) else ("x",))]
+    jobs = [(n, {k: v if k in ("body", "questions") else "x" if k != "imposter" else imp for k in keys}) for n, keys in TEMPLATES.items()
+            for v in (("", "x") if {"body", "questions"} & set(keys) else ("x",)) for imp in ((False, True) if "imposter" in keys else (False,))]
     with ThreadPoolExecutor(max_workers=4) as ex:
         list(ex.map(lambda j: text(j[0], **j[1]), jobs))
 
