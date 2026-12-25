@@ -24,7 +24,7 @@ Minecraft の上で動く Among Us 風のゲーム「MineAmongUs」で LLM エ�
 
 | 場所 | 中身 |
 |---|---|
-| `brain/` | 会議サーバー（`meeting_server.py`）、会議のやり直し（`replay_meeting.py`）、嘘の判定（`lies.py`） |
+| `brain/` | 会議サーバー（`meeting_server.py`）、会議の再現（`replay_meeting.py`）、嘘の判定（`lies.py`） |
 | `brain/prompts/`・`brain/prompts_try/` | 会議のプロンプト（POML）と、その試し版 |
 | `brain/tips/` | 会議の進め方のヒント |
 | `brain/runs/`・`brain/demo_*` | 初期の会議シミュレーションの記録 |
