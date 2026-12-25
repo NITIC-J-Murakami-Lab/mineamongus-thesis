@@ -513,6 +513,11 @@ def get_game(st: MeetingState) -> Game:
 # 1ターン
 # ──────────────────────────────────────────────
 def system_prompt(g: Game, name: str, st: MeetingState, phase: str) -> str:
+    """そのターンの system。版に wording.json があれば、最後に言い換えをかける（投票の文への差し替えのあと）"""
+    return core.reword(g.roles[name], _system_prompt(g, name, st, phase))
+
+
+def _system_prompt(g: Game, name: str, st: MeetingState, phase: str) -> str:
     rules = ""
     if g.opts.rules:
         dead = [p for p in st.dead if p not in st.ejected]
@@ -563,6 +568,8 @@ def records_text(g: Game, name: str, m: Meeting) -> str:
         cache[key] = text
         if old and text.startswith(old):
             title, text = f"{title}（前に渡したあとに増えた行）", text[len(old):]
+        if not key.startswith("#meeting"):   # 会議の記録（ほかの人の発言）は言い換えない
+            text = core.reword(g.roles[name], text)
         out.append(f"【{title}】\n{text.strip()}")
 
     def read(fname: str) -> str:
@@ -648,6 +655,7 @@ def run_turn(g: Game, name: str, st: MeetingState, phase: str, head: Optional[st
         else:
             tools = [core.make_speak(name, g.book, nominees),
                      core.make_update_belief(name, belief_path, check)]
+        tools = core.reword_tools(g.roles[name], tools)
         done = (lambda: name in g.book.voted) if phase == "vote" else (lambda: name in g.book.spoken)  # noqa: E731
         middleware = []
         if g.opts.end_turn:

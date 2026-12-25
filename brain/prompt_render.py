@@ -70,6 +70,21 @@ def flatten(src: str) -> str:
     return "".join(line.strip() for line in src.splitlines())
 
 
+WORDING_FILE = "wording.json"
+
+
+def reword(role: str, text: str) -> str:
+    """今のプロンプトのフォルダに wording.json があれば、その役割の言い換え（[前, 後] の並び）を上から順にかける。
+    ルールの文・緊急会議の文・ツールの説明のように、コードの中にある文の言い方を版ごとに変えるため。
+    ファイルがない版（now・v1〜v6）と、書いていない役割は、そのまま返す。会議の発言には使わない（本人の言葉を変えないため）"""
+    p = PROMPTS_DIR / WORDING_FILE
+    if not p.is_file():
+        return text
+    for a, b in json.loads(p.read_text(encoding="utf-8")).get(role, []):
+        text = text.replace(a, b)
+    return text
+
+
 QA_DIR = "qa"      # 質疑型の会議の文（qa/*.poml）。版は別に数える（qa_hash）
 
 

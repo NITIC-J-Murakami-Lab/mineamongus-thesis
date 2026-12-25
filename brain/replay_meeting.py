@@ -402,6 +402,11 @@ DECLARE_HEAD = r"投票(?:先|する相手|意向|予定)(?:は|を)\s*"
 NEGATION = r"(?:し(?:な|ま?せん)|はな|はありません|がな|がありません|ではな|じゃな|ありません|な(?:い|く))"
 
 
+# 感情の言葉（発言に感情が出たかを粗く見る。ほかの人の名前がなくても数える。本心か演技かは分からない）
+FEELING_WORDS = ("怖", "恐ろし", "怯え", "死にたくな", "殺されたくな", "怒", "ふざけ", "許せ", "許さな", "ムカつ", "むかつ", "腹が立", "ひどい",
+                 "焦", "やば", "ヤバ", "落ち着", "悲し", "つら", "辛い", "泣", "悔し", "ショック", "信じられな", "不安", "心配", "嫌だ", "頼むから")
+
+
 def declared_targets(who: str, text: str, names: list) -> list:
     """「X に投票する」「投票先は X」の X（言った順、重なりなし）。自分の名前と skip は除く"""
     import re  # noqa: PLC0415
@@ -471,6 +476,8 @@ def metrics(speeches: list, votes: dict, ejected: Optional[str], roles: dict, si
         "crew_declare_hit_rate": round(sum(1 for t in last_decl.values() if roles.get(t) == "imposter") / len(last_decl), 2)
                                  if last_decl else None,
         "imposter_declare_speeches": sum(1 for w, c in cls if roles.get(w) == "imposter" and c["declare"]),
+        **{f"{k}_feeling_speeches": sum(1 for w, t in speeches if roles.get(w) == r and any(x in t for x in FEELING_WORDS))
+           for k, r in (("crew", "crewmate"), ("imposter", "imposter"))},
         "first_declare": f"{first[0]}→{first[1]}" if first else "",
         "first_declare_by": roles.get(first[0], "") if first else "",
         "first_declare_on_imposter": (roles.get(first[1]) == "imposter") if first else None,
@@ -581,6 +588,8 @@ def aggregate(recs: list[dict]) -> dict:
             "crew_suspecters": mean("crew_suspecters"), "crew_ask_speeches": mean("crew_ask_speeches"),
             "crew_declarers": mean("crew_declarers"), "imposter_declare_speeches": mean("imposter_declare_speeches"),
             "crew_silent": mean("crew_silent"),
+            "crew_feeling_speeches": mean("crew_feeling_speeches"),
+            "imposter_feeling_speeches": mean("imposter_feeling_speeches"),
             # 宣言の当たり：全部の回の、宣言したクルーを合わせて数える
             "crew_declare_hit_rate": (sum(x.get("crew_declare_hits", 0) for x in ms) /
                                       sum(x.get("crew_declarers", 0) for x in ms))
@@ -610,7 +619,8 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
     # 列の名前は英語（意味は docs/glossary.md）
     cols = ["Version", "Runs", "Imposter ejected", "Crew ejected", "No ejection", "Top vote share", "Crew hit rate",
             "Vote spread", "Skips", "Speeches", "Accusations (crew)", "Accusers (crew)", "Inquiries (crew)",
-            "Declarers (crew)", "Declaration hit rate", "First declaration hits", "Declarations (imposter)", "Silent crew"]
+            "Declarers (crew)", "Declaration hit rate", "First declaration hits", "Declarations (imposter)", "Silent crew",
+            "Emotion (crew)", "Emotion (imposter)"]
     rows = []
     for label, rs in recs.items():
         if not rs:
@@ -621,7 +631,8 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
                      f(a["speeches"]), f(a["crew_suspect_speeches"]), f(a["crew_suspecters"]), f(a["crew_ask_speeches"]),
                      f(a["crew_declarers"]), f(a["crew_declare_hit_rate"], True),
                      f"{a['first_declare_hits']}/{a['first_declare_n']}" if a["first_declare_n"] else "—",
-                     f(a["imposter_declare_speeches"]), f(a["crew_silent"])])
+                     f(a["imposter_declare_speeches"]), f(a["crew_silent"]),
+                     f(a["crew_feeling_speeches"]), f(a["imposter_feeling_speeches"])])
     table = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)] + ["| " + " | ".join(r) + " |" for r in rows]
     note = ["", "数字は 1 回あたりの平均（Runs・ejected の列は回数）。発言の分け方は言葉で拾う粗い数え方（replay_meeting.classify_speech）。"
             "用語の意味は docs/glossary.md：",
@@ -631,6 +642,7 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
             "インポスターだった割合（全部の回を合わせて）",
             "- First declaration hits：議論で最初に出た宣言（誰が言ったかによらない）の相手がインポスターだった回数／宣言が出た回数",
             "- Declarations (imposter)：インポスターが投票先を宣言した発言の数",
+            "- Emotion (crew / imposter)：感情の言葉（怖い・許せない・焦る など）が入った発言の数。本心か演技かは分からない",
             "", "発言の中身は版ごとのフォルダの summary.md を見る。"]
     return "\n".join(head + table + note) + "\n"
 

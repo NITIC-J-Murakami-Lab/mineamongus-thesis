@@ -50,6 +50,7 @@
 | Declaration hit rate | クルーが最後に宣言した相手がインポスターだった割合 |
 | First declaration | 議論で最初に出た Vote declaration（誰が・誰に）。hit／miss は相手がインポスターだったか |
 | Silent crew | 一度も発言しなかったクルーの人数 |
+| Emotion (crew / imposter) | 感情の言葉（怖い・許せない・焦る など。`FEELING_WORDS`）が入った発言の数。言葉で拾う粗い数え方で、本心か演技かは分からない |
 
 Accusation・Inquiry・Vote declaration は、言葉で拾う粗い数え方（`brain/replay_meeting.py` の `classify_speech`）。
 どれも、ほかのプレイヤーの名前が入っている発言だけを数える。

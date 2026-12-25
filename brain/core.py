@@ -53,7 +53,7 @@ import sys as _sys  # noqa: E402
 if str(Path(__file__).resolve().parent) not in _sys.path:
     _sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prompt_render  # noqa: E402
-from prompt_render import PromptError, prompts_dir, prompts_hash, render as render_prompt  # noqa: E402,F401
+from prompt_render import PromptError, prompts_dir, prompts_hash, reword, render as render_prompt  # noqa: E402,F401
 
 # ルールの文（brain/prompts/parts/ の .poml）。core.SPEAK_RULE のように読んだときに展開する（展開は使い回される）
 RULE_FILES = {
@@ -417,6 +417,20 @@ def make_qa_speak(owner: str, book: TurnBook, kind: str, others: list[str], trus
     return speak
 
 
+def reword_tools(role: str, tools: list) -> list:
+    """ツールの説明（引数の説明も）に、版の言い換え（prompt_render.reword）をかける。ツールは毎ターン作るので、その場で書き換えてよい"""
+    for t in tools:
+        t.description = reword(role, t.description)
+        changed = False
+        for f in t.args_schema.model_fields.values():
+            new = reword(role, f.description or "")
+            if new != (f.description or ""):
+                f.description, changed = new, True
+        if changed:
+            t.args_schema.model_rebuild(force=True)
+    return tools
+
+
 def make_update_belief(owner: str, path: Path, check: Callable[[str], Optional[str]]):
     """check(target) は、評価できない相手ならエラーの文を、できるなら None を返す（自分自身は先に弾く）"""
 
@@ -636,6 +650,7 @@ def bid_messages(name: str, role: str, chat_lines: list[str], spoke: int, nomina
     free なら自由発言の会議（手を挙げるのではなく、今すぐ自分から話すかどうか）。situation は緊急会議のときの説明"""
     system = render_prompt("meeting/bid.poml", {"name": name, "role": role, "mate": mate, "free": free,
                                                 "last_call": last_call})
+    system, situation = reword(role, system), reword(role, situation)
     user = (situation + "\n\n" if situation else "") + "ここまでの発言：\n" + ("\n".join(chat_lines[-30:]) if chat_lines else "（まだない）")
     user += f"\n\nあなたはこの会議でここまでに {spoke} 回話した。"
     if nominated_by:
@@ -668,6 +683,7 @@ def trust_start_messages(name: str, role: str, mate: str, history_md: str, prev:
     """会議の始めに信頼度を見直させる (system, user)。ツールなしの短い呼び出し"""
     system = render_prompt("meeting/trust_start.poml", {"name": name, "role": role, "mate": mate,
                                                         "trust_rule": trust_store.TRUST_RULE})
+    system, situation = reword(role, system), reword(role, situation)
     tail = history_tail(history_md, 40) or "（記録はまだない）"
     user = (f"{situation}\nこれまでの信頼度: {json.dumps(prev, ensure_ascii=False)}\n"
             f"あなたの行動と目撃の記録（新しいもの）:\n{tail}\n"

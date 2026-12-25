@@ -441,6 +441,12 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 --meeting 2 --repeat 5 --prompts now prompts_try/v3 prompts_try/v4
 ```
 
+「当事者」の文面（v7 系）を、クルーとインポスターのどちらに入れた効果かを分けて見るとき（4 通り。中身は `brain/prompts_try/README.md`）：
+
+```bash
+cd /root/MineLand/brain && python replay_meeting.py ../replay_games/g14 --meeting 2 --repeat 5 --floor qa --crew-style tips --tips-version 0 --prompts prompts_try/v6 prompts_try/v7_crew prompts_try/v7_imp prompts_try/v7
+```
+
 議論が 120 秒なので、1 回あたり 3〜4 分。3 つの版を 5 回ずつで 1 時間くらい。
 結果のフォルダの一番上の `compare.md` に、版ごとの数字が並ぶ
 （Imposter ejected・Crew ejected・No ejection の回数、Top vote share、Crew hit rate、Accusations、Silent crew など。
