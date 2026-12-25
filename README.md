@@ -42,7 +42,6 @@ Minecraft の上で動く Among Us 風のゲーム「MineAmongUs」で LLM エ�
 
 | | 研究室の VM | 自分の PC |
 |---|---|---|
-| 向いている使い方 | 何試合も続けて回す | 1〜2 試合を試す、動作を確かめる |
 | 作業する場所 | SSH で入った VM の中（Ubuntu） | WSL2 の Ubuntu（Windows）か、Linux のターミナル |
 | 切断・スリープ | tmux の中なら、SSH が切れても続く | PC がスリープすると止まる |
 
@@ -120,7 +119,7 @@ Windows では WSL2 を使います。`scripts/deploy.sh` が bash のスクリ�
    cd ~ && git clone -b claude/gracious-edison-xauiq1 https://github.com/naYuta2/mineamongus-thesis.git
    ```
 
-2. ファイルをコンテナに入れる。最後に `個入った` と出れば成功
+2. ファイルをコンテナに入れる。
 
    ```bash
    cd ~/mineamongus-thesis && bash scripts/deploy.sh mineamongus2
@@ -202,15 +201,6 @@ cd ~/mineamongus-thesis && git pull && bash scripts/deploy.sh mineamongus2
 
 - `.env` や API キーをコミットしない。キーの入ったコンテナのイメージも公開しない
 - 試合のログには Minecraft のアカウント名が入ることがあるので、公開の場所に置かない
-
-## 文書
-
-- [研究の方針](docs/research_direction.md)
-- [試合を回す手順](docs/run_game.md)
-- [探索のプロンプト](docs/prompts.md)／[会議のプロンプト](docs/prompts_meeting.md)／[試し版の一覧](brain/prompts_try/README.md)
-- [記録係の説明](mineland/aria/recorder/README.md)
-- [用語集](docs/glossary.md)
-- 経過：[12/3](docs/progress/2026-12-03.md)・[12/17 変更](docs/progress/2026-12-17_changes.md)・[12/18 分かったこと](docs/progress/2026-12-18_findings.md)・[12/20 プロンプトの比較](docs/progress/2026-12-20_prompt_replay.md)
 
 ## 土台にした研究
 
