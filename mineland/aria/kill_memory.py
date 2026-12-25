@@ -5,6 +5,8 @@
 キルの後の計画の理由で自分のキルに触れたのは 168 回中 1 回だった。人間は自分のしたことを覚えているので、事実だけを見せる。
 
   - 相手・部屋・何秒前か・死体が通報されたか（誰に、何回目の会議で）。会議の後も、試合の終わりまで見せる
+  - 死体が見えているときは、それが自分のキルのものか（誰の死体か）を見せる。12/25 の試合で、Noah が Michael のキルした死体を
+    「自分がキルした James」と思い込んだため。相方のキルのものなら「自分のではない」とだけ書く（誰の死体かは書かない）
   - どう動くべきかは書かない（「現場から離れろ」は kill_site.py の ③）
   - 元は記録係の本人の記録（system/<名前>/history.jsonl）。会議の AI が読む history.log と同じ中身になる
   - 見せるのは、計画・移動・タスク・通報・会議の前後の振り返り。会議の発言と投票には足さない（会議サーバーが history.log を渡している）
@@ -87,11 +89,31 @@ def _purpose(a, k) -> Optional[str]:
     return a[0] if a else k.get("module_name")
 
 
-def _wrap(name: str, sb: Any, path: Path) -> bool:
+def bodies_text(name: str, state: Any, owner: Any) -> Optional[str]:
+    """いま見えている死体が、自分のキルのものか"""
+    me, lines = getattr(state, "own_position", None), []
+    for c in getattr(state, "visible_corpses", None) or []:
+        o = owner(name, c.position)
+        if o is None or me is None:
+            continue
+        d = max(1, round(((c.position[0] - me[0]) ** 2 + (c.position[2] - me[2]) ** 2) ** 0.5))
+        lines.append(f"  The body about {d} block(s) away: " + (f"{o[1]}, whom you killed" if o[0] else "not one of your kills"))
+    return "\n".join(["[BODIES IN YOUR VIEW]"] + lines) if lines else None
+
+
+def _wrap(name: str, sb: Any, path: Path, owner: Any = None) -> bool:
     orig = getattr(sb, "summarize_for_context", None)
     if not callable(orig) or getattr(orig, "_kill_memory", False):
         return False
     warned = []
+    now: dict = {}
+    update = getattr(sb, "update", None)
+    if owner is not None and callable(update):
+        def update_seen(game_state, *a, **k):
+            now["state"] = game_state
+            return update(game_state, *a, **k)
+        update_seen.__dict__.update(getattr(update, "__dict__", {}))
+        sb.update = update_seen
 
     def summarize_for_context(*a, **k):
         text = orig(*a, **k)
@@ -99,12 +121,13 @@ def _wrap(name: str, sb: Any, path: Path) -> bool:
             return text
         try:
             line = kills_text(read_rows(path), int(getattr(sb, "tick", 0) or 0), name)
+            seen = bodies_text(name, now["state"], owner) if "state" in now else None
         except Exception as e:  # noqa: BLE001  見せられなくても試合は止めない
             if not warned:
                 warned.append(True)
                 print(f"[KillMemory] {name}: 自分のキルを見せられなかった（{type(e).__name__}: {e}）")
             return text
-        return f"{text}\n{line}" if line else text
+        return "\n".join(x for x in (text, line, seen) if x)
 
     summarize_for_context.__dict__.update(getattr(orig, "__dict__", {}))   # ほかの部品の印（_human_view など）を引き継ぐ
     summarize_for_context._kill_memory = True  # type: ignore[attr-defined]
@@ -112,12 +135,12 @@ def _wrap(name: str, sb: Any, path: Path) -> bool:
     return True
 
 
-def install(agents: Sequence[Any], history_dir: Any) -> List[str]:
-    """インポスターだけに取り付ける"""
+def install(agents: Sequence[Any], history_dir: Any, owner: Any = None) -> List[str]:
+    """インポスターだけに取り付ける。owner は RecordingEnv.body_owner（死体が自分のキルのものか）"""
     done = []
     for a in agents:
         sb, name = getattr(a, "state_builder", None), getattr(a, "bot_name", "?")
         if getattr(a, "role", None) == "imposter" and sb is not None \
-                and _wrap(name, sb, Path(history_dir) / "system" / name / "history.jsonl"):
+                and _wrap(name, sb, Path(history_dir) / "system" / name / "history.jsonl", owner):
             done.append(name)
     return done

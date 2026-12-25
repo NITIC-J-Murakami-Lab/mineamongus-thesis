@@ -976,8 +976,8 @@ else:
 # 自分のしたキル（mineland/aria/kill_memory.py。インポスターだけ。事実だけで、どう動くかは書かない）
 if not args.no_kill_memory and not args.wander:
     from mineland.aria import kill_memory
-    _km = kill_memory.install(agents[:active_agents], history_dir)
-    print(f"[KillMemory] {', '.join(_km) or '誰も'}：探索中も自分のしたキル（相手・部屋・何秒前・通報されたか）を見せる")
+    _km = kill_memory.install(agents[:active_agents], history_dir, mland.body_owner)
+    print(f"[KillMemory] {', '.join(_km) or '誰も'}：探索中も自分のしたキル（相手・部屋・何秒前・通報されたか）と、見えている死体が自分のキルのものかを見せる")
 else:
     print("[KillMemory] 自分のしたキルは見せない（公式どおり）")
 
@@ -999,9 +999,10 @@ else:
 # ── キルの後の「逃げる」が通報で打ち消されるのを直す（mineland/aria/flee_fix.py） ──
 if not args.official_flee and not args.wander:
     from mineland.aria import flee_fix
-    _ff = flee_fix.install(agents[:active_agents])
+    _ff = flee_fix.install(agents[:active_agents], mland.body_owner)
     print(f"[FleeFix] {', '.join(_ff) or '誰も'}：キルの後に逃げると決めたら、死体から {flee_fix.LEFT_RADIUS:.0f} ブロック離れるか "
-          f"{flee_fix.HOLD_TICKS} tick たつまで、その死体の通報は考えない（最初の 10% の自己通報はそのまま）")
+          f"{flee_fix.HOLD_TICKS} tick たつまで、その死体の通報は考えない（最初の 10% の自己通報はそのまま）。"
+          "相方のキルの死体は、自分のキルと取り違えずに通報するかを考える")
 else:
     print("[FleeFix] キルの後の動きは公式のまま")
 

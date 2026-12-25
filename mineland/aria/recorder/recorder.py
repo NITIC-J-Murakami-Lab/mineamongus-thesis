@@ -74,6 +74,7 @@ class RecorderConfig:
     late_kill_window_ticks: int = 1500     # 会議の前のキルの犯人を探すとき、被害者が最後に探索していた時点からさかのぼる時間
     kill_window_ticks: int = 60       # 自分のキルの直後、この時間内に近くに見えた死体は自分のキルのものとみなす
     kill_witness: bool = False        # キルの目撃を history.log に書く（クルー：誰が誰を殺すのを見たか、犯人：見られたかもしれない）
+    body_radius: float = 2.0          # 被害者の最後の位置からこの距離の死体を、その人の死体とみなす（実測のずれは 0.5 以内）
     sight_range: float = 24.0         # 目撃とみなす距離（キルの直前の目撃者の確認 human_view の witness_range と同じ）
     sight_before_ticks: int = 10      # キルの直前のこの時間に、犯人と被害者の両方が見えていたら目撃（観測の間が空いたら最後の観測で見る）
     sight_gap_ticks: int = 40         # 最後の観測がこれより古ければ、見ていたとはいえない
@@ -178,6 +179,7 @@ class ActionRecorder:
         self._last_move_tick: Optional[int] = None  # 自分の部屋が最後に変わった tick
         self._hall_since = 0
         self._my_kill: Optional[tuple] = None       # (tick, 被害者の位置) 自分の最後のキル
+        self.body_owner: Any = None                  # 死体の位置 → 自分のキルか（RecordingEnv.body_owner）
         self._saw_dead: set = set()                  # 目の前で殺されるのを見た人
         self._saw_kill: List[tuple] = []             # (tick, 被害者の位置) 目の前で見たキル（死体を「見つけた」とは書かない）
         self._visible_now: Dict[str, Any] = {}       # 最後の観測で見えていた人（record_kill で使う）
@@ -602,6 +604,13 @@ class ActionRecorder:
                 continue  # 自分がキルした死体。「見つけた」とは書かない
             if any(math.hypot(cp[0] - p[0], cp[2] - p[2]) <= self.cfg.kill_radius for _, p in self._saw_kill):
                 continue  # 目の前で見たキルの死体（「キルの目撃」の行に書いてある）
+            own = self.body_owner(cp) if self.role == "imposter" and self.body_owner else None
+            if own and own[0]:
+                # 後から自分のキルの死体のそばに戻った。「見つけた」と書くと、会議で他人の死体のように話してしまう
+                place = self._label_of(room_of(cp))
+                self._emit(first_tick, "own_body", f"{place} に、自分がキルした {own[1]} の死体がまだあった",
+                           victim=own[1], place=place, seen_from=self._place(), pos=[round(v, 1) for v in cp])
+                continue
             victim = self._guess_victim(tick, cp, visible)
             others = sorted(n for n in visible if n != victim)
             here = self._place()
@@ -612,6 +621,8 @@ class ActionRecorder:
             else:
                 text = f"{place} で死体を見つけた" if place == here else f"{here} から、{place} に死体が見えた"
             text += f"。近くに {_names(others)} がいた" if others else "。近くに誰もいなかった"
+            if own:
+                text += "。自分がキルした死体ではない"
             self._emit(first_tick, "corpse", text, victim=victim, place=place, seen_from=here, nearby=others,
                        pos=[round(v, 1) for v in cp])
             if victim:

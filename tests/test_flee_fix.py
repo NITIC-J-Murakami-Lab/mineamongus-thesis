@@ -73,3 +73,26 @@ def test_first_self_report_and_crew_are_unchanged():
     assert ff.install([a, crew]) == ["Noah"]
     assert a.run(st(0, 0, corpse(1))) == "report?"
     assert crew.run(st(0, 0, corpse(1))) == "report?"
+
+
+def owner(name, pos):
+    return {1: (True, "James"), 8: (False, None)}.get(round(pos[0]))
+
+
+def test_teammates_kill_is_not_taken_for_own():
+    a = Agent()
+    ff.install([a], owner)
+    assert a.run(st(0, 0, corpse(8))) == "report?" and a.asked == 1       # 相方のキルの死体：逃げずに考える
+
+
+def test_own_or_unknown_body_still_flees():
+    for cs in ([corpse(1)], [corpse(1), corpse(8)], [corpse(5)], [corpse(5), corpse(8)]):
+        a = Agent()
+        ff.install([a], owner)
+        assert a.run(st(0, 0, *cs)) == "flee"
+
+
+def test_far_body_of_mine_does_not_matter():
+    a = Agent()
+    ff.install([a], owner)
+    assert a.run(st(0, 13, corpse(1), corpse(8))) == "report?"

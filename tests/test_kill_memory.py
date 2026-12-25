@@ -52,3 +52,13 @@ def test_only_the_killer_sees_it_and_only_while_exploring(tmp_path):
     assert see._human_view is True
     assert "KILLS" not in jason.state_builder.summarize_for_context("planning")
     assert "KILLS" not in crew.state_builder.summarize_for_context("planning")
+
+
+def test_bodies_in_view_are_told_apart():
+    from types import SimpleNamespace as NS
+    c = lambda x: NS(position=(x, 63.5, 0.0))
+    own = lambda n, p: {1: (True, "James"), 8: (False, None)}.get(round(p[0]))
+    t = km.bodies_text("Noah", NS(own_position=(0.0, 65.0, 0.0), visible_corpses=[c(1), c(8), c(30)]), own)
+    assert "1 block(s) away: James, whom you killed" in t and "8 block(s) away: not one of your kills" in t
+    assert t.count("block(s)") == 2                                  # 誰のキルか分からない死体は書かない
+    assert km.bodies_text("Noah", NS(own_position=(0.0, 65.0, 0.0), visible_corpses=[]), own) is None

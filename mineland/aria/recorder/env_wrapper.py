@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 import threading
@@ -177,6 +178,9 @@ class RecordingEnv:
         self._pending: List[dict] = []                                     # 犯人がまだ決まらないキル
         self._vote_pending: Optional[dict] = None   # スクリプトが数えた仮の投票の結果（正式な結果を待っている）
         self._vote_auth_tick: Optional[int] = None  # 最後にサーバーの正式な投票の結果が届いた tick
+        self._bodies: List[dict] = []              # 次の会議までの死体 {victim, pos, killers（決まっていなければ None）}
+        for n, r in self.recorders.items():
+            r.body_owner = lambda pos, _n=n: self.body_owner(_n, pos)
         self._near_watch: List[dict] = []           # キルのすぐ後に、犯人から誰が見えるかを見ている分
         self._sight_listeners: List[Callable[[str, dict], None]] = []   # キルの目撃を知らせる先（kill_witness.py）
         self._vote_listeners: List[Callable[[dict], None]] = []  # 投票の結果を知らせる先（会議サーバーなど）
@@ -551,6 +555,9 @@ class RecordingEnv:
         now = max(self._last_tick, p["tick"])
         victim, k = p["victim"], p["tick"]
         self._kills[killer].append(k)
+        for b in self._bodies:
+            if b["victim"] == victim and b["killers"] is None:
+                b["killers"] = [killer]
         how = "キルの待ち時間が始まっていた" if evidence == "cooldown_drop" else "キルの待ち時間が明けた（ちょうどキルの待ち時間の分だけ前にキルしていた）"
         if p["wrote_shared"]:
             self.recorders[killer].record_note(
@@ -603,6 +610,7 @@ class RecordingEnv:
         if any(p == 1 for p in phases) and self._meeting_start is None:
             self._meeting_start, self._meeting_voted = now, False
             self._meeting_count += 1
+            self._bodies = []                # 会議が始まると、死体は片付けられる
         elif phases and all(p == 0 for p in phases) and self._meeting_start is not None:
             self._meeting_start = None
 
@@ -694,6 +702,8 @@ class RecordingEnv:
                 "candidates": [{"name": n, "dist": round(d, 1), "aimed": a,
                                 "decided": (dec or {}).get("policy") if dec else None}
                                for n, d, a, dec, _ in cands]}
+        if not late:
+            self._bodies.append({"victim": victim, "pos": tuple(vpos), "killers": [killer] if killer else None})
         if killer and not late:
             noticed = self._kill_sight([killer], victim, vpos, now)
         elif killer:
@@ -707,6 +717,8 @@ class RecordingEnv:
             return
         strong = decided if len(decided) >= 2 else (aimed if len(aimed) >= 2 else [])
         names = [c[0] for c in strong]
+        if names and not late:
+            self._bodies[-1]["killers"] = list(names)      # 2 人とも実際に襲った
         if names:
             noticed = {} if late else self._kill_sight(names, victim, vpos, now)
             for c in strong:
@@ -723,6 +735,22 @@ class RecordingEnv:
         if names:
             self._pending.append({"victim": victim, "tick": t_kill, "cands": names, "place": place,
                                   "wrote_shared": bool(strong)})
+
+    def body_owner(self, name: str, pos: Any) -> Optional[tuple]:
+        """pos の死体が name のキルしたものか。(True, 被害者) / (False, None) / 分からなければ None。
+
+        死体は被害者の最後の位置から 0.5 ブロック以内に出る（12/25 までの試合で確かめた）。
+        本人の知っていること（自分がキルしたか）だけを返し、ほかの人のキルの被害者の名前は返さない。"""
+        if pos is None:
+            return None
+        near = [(math.hypot(b["pos"][0] - pos[0], b["pos"][2] - pos[2]), i, b) for i, b in enumerate(self._bodies)]
+        near = [x for x in near if x[0] <= self.config.body_radius]
+        if not near:
+            return None
+        b = min(near)[2]
+        if b["killers"] is None:
+            return None
+        return (True, b["victim"]) if name in b["killers"] else (False, None)
 
     # ── キルの目撃 ─────────────────────────────────────────
     def add_sight_listener(self, fn: Callable[[str, dict], None]) -> None:
