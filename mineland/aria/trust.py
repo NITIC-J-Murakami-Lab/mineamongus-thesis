@@ -22,7 +22,7 @@ from . import trust_store
 from .recorder.store import history_row
 
 # この種類の行が増えたら見直す（移動やタスクの開始だけでは見直さない）
-TRIGGER_KINDS = {"seen", "lost", "corpse", "kill", "kill_shared", "kill_late", "death_notice", "report_notice",
+TRIGGER_KINDS = {"seen", "lost", "corpse", "kill", "kill_shared", "kill_late", "kill_witness", "kill_near", "death_notice", "report_notice",
                  "report", "vote_result", "vote_result_fix", "self_dead"}
 MAX_ROWS = 40   # 1回に渡す記録の行の上限（新しいものから）
 

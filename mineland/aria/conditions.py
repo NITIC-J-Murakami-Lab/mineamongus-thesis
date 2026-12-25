@@ -68,6 +68,8 @@ ITEMS: Tuple[Item, ...] = (
          "探索中に自分が最近いた部屋（直近 5 部屋と出てからの秒。人間は自分の足取りを覚えている）"),
     Item("no_kill_memory", ("--no-kill-memory",), (True, True, False, False), "②",
          "インポスターに、探索中も自分のしたキルを見せる（相手・部屋・何秒前・通報されたか。人間は自分のしたことを覚えている）"),
+    Item("no_kill_witness", ("--no-kill-witness",), (True, True, False, False), "②",
+         "キルを目の前で見たクルーに、誰が殺したかを知らせて通報するかを考えさせる。犯人には、見えていたクルーを「見られたかもしれない」と記録"),
     Item("official_emergency", ("--official-emergency",), (True, True, False, False), "②",
          "緊急会議を開く判断（自分の信頼度・前の会議・自分の記録も見る。信頼度が大きく下がったときも考える。1 人 1 回まで）"),
     Item("kill_style", ("--kill-style",), ("vlm", "vlm", "hunt", "hunt"), "②",

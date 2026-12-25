@@ -177,6 +177,8 @@ class RecordingEnv:
         self._pending: List[dict] = []                                     # 犯人がまだ決まらないキル
         self._vote_pending: Optional[dict] = None   # スクリプトが数えた仮の投票の結果（正式な結果を待っている）
         self._vote_auth_tick: Optional[int] = None  # 最後にサーバーの正式な投票の結果が届いた tick
+        self._near_watch: List[dict] = []           # キルのすぐ後に、犯人から誰が見えるかを見ている分
+        self._sight_listeners: List[Callable[[str, dict], None]] = []   # キルの目撃を知らせる先（kill_witness.py）
         self._vote_listeners: List[Callable[[dict], None]] = []  # 投票の結果を知らせる先（会議サーバーなど）
         for i, n in enumerate(self.names):
             self._hook_memory(i, n)
@@ -228,6 +230,7 @@ class RecordingEnv:
             self._update_cooldowns(obs_list, states)
             self._resolve_kills(states, plans)
             self._resolve_pending()
+            self._watch_after_kill(states)
         except Exception:
             self._warn("kill")
 
@@ -241,6 +244,9 @@ class RecordingEnv:
                 "tick": int(getattr(st, "tick", 0) or 0), "phase": int(getattr(st, "phase", 0) or 0),
                 "ghost": bool(getattr(st, "is_ghost", False)), "pos": getattr(st, "own_position", None),
                 "kill_target": self._kill_target_of(i),
+                "sees": {p.name: tuple(p.position) for p in getattr(st, "visible_players", None) or []
+                         if getattr(p, "in_sight", True) and getattr(p, "position", None) is not None
+                         and getattr(p, "name", None)},
                 "plan_mode": str(plan.get("mode", "")).lower() or None, "plan_target": plan.get("target"),
             })
 
@@ -688,20 +694,27 @@ class RecordingEnv:
                 "candidates": [{"name": n, "dist": round(d, 1), "aimed": a,
                                 "decided": (dec or {}).get("policy") if dec else None}
                                for n, d, a, dec, _ in cands]}
+        if killer and not late:
+            noticed = self._kill_sight([killer], victim, vpos, now)
+        elif killer:
+            noticed = {}
         if killer:
             self.recorders[killer].record_kill(now, victim, vpos, evidence, round(dist, 1),
                                                candidates=info["candidates"],
-                                               kill_tick=t_kill if late else None, place=place if late else None)
+                                               kill_tick=t_kill if late else None, place=place if late else None,
+                                               maybe_seen_by=noticed.get(killer))
             self._kills[killer].append(t_kill)
             return
         strong = decided if len(decided) >= 2 else (aimed if len(aimed) >= 2 else [])
         names = [c[0] for c in strong]
         if names:
+            noticed = {} if late else self._kill_sight(names, victim, vpos, now)
             for c in strong:
                 self.recorders[c[0]].record_kill(now, victim, vpos, "shared", round(c[1], 1),
                                                  candidates=info["candidates"],
                                                  shared_with=[n for n in names if n != c[0]],
-                                                 kill_tick=c[4] if late else None, place=place if late else None)
+                                                 kill_tick=c[4] if late else None, place=place if late else None,
+                                                 maybe_seen_by=noticed.get(c[0]))
         else:
             names = [c[0] for c in cands if c[1] <= cfg.kill_target_reach]
         self.history.write_system(now, "kill_unresolved", f"{victim} がキルされた（犯人を決められなかった）",
@@ -710,6 +723,90 @@ class RecordingEnv:
         if names:
             self._pending.append({"victim": victim, "tick": t_kill, "cands": names, "place": place,
                                   "wrote_shared": bool(strong)})
+
+    # ── キルの目撃 ─────────────────────────────────────────
+    def add_sight_listener(self, fn: Callable[[str, dict], None]) -> None:
+        """クルーがキルを目の前で見たときに fn(名前, {tick, killers, victim, pos, dist}) を呼ぶ（step() の中から呼ばれる）"""
+        self._sight_listeners.append(fn)
+
+    def _alive_crew(self, *but: str) -> List[str]:
+        return [n for n in self.names if self.history.roles.get(n) == "crewmate" and n not in self._dead_names
+                and n not in self._ejected_names and n not in but]
+
+    def _kill_sight(self, killers: List[str], victim: str, vpos, now: int) -> Dict[str, List[dict]]:
+        """誰がキルを見たか、犯人から誰が見えていたかを決める。戻り値は 犯人 → 見られたかもしれない相手。
+
+        目撃：キルの直前の観測で、犯人（共同なら全員）と被害者の両方が見えていた、生きているクルー。
+        正解（truth.jsonl の kill_sight）には、設定によらず両方を残す。本人の記録と知らせは cfg.kill_witness のときだけ。"""
+        cfg = self.config
+        seen_by = []
+        for n in self._alive_crew(victim):
+            snaps = self._alive_snaps(n)
+            snaps = [s for s in snaps if now - s["tick"] <= cfg.sight_before_ticks] or \
+                    [s for s in snaps[-1:] if now - s["tick"] <= cfg.sight_gap_ticks]
+            for s in reversed(snaps):
+                if victim in s["sees"] and all(k in s["sees"] for k in killers):
+                    d = max(distance(s["pos"], s["sees"][x]) for x in [victim, *killers])
+                    if d <= cfg.sight_range:
+                        seen_by.append({"name": n, "dist": round(distance(s["pos"], s["sees"][victim]), 1)})
+                        break
+        noticed: Dict[str, List[dict]] = {}
+        for k in killers:
+            last: Dict[str, dict] = {}
+            for s in self._alive_snaps(k):
+                if now - s["tick"] > cfg.noticed_ticks:
+                    continue
+                for n in self._alive_crew(victim):
+                    if n in s["sees"] and (d := distance(s["pos"], s["sees"][n])) <= cfg.sight_range:
+                        ago = now - s["tick"]
+                        last[n] = {"name": n, "ago": 0 if ago <= cfg.sight_before_ticks else ago, "dist": round(d, 1)}
+            noticed[k] = sorted(last.values(), key=lambda x: (x["ago"], x["dist"]))
+            self._near_watch.append({"killer": k, "victim": victim, "tick": now, "known": set(last)})
+        if seen_by or any(noticed.values()):
+            self.history.write_system(
+                now, "kill_sight", f"{' と '.join(killers)} が {victim} をキルしたのを見たクルー："
+                + ("、".join(x["name"] for x in seen_by) or "なし") + "。犯人から見えていたクルー："
+                + ("、".join(sorted({x["name"] for v in noticed.values() for x in v})) or "なし"),
+                {"victim": victim, "killers": killers, "kill_tick": now, "seen_by": seen_by, "killer_noticed": noticed})
+        if not cfg.kill_witness:
+            return {}
+        for x in seen_by:
+            self.recorders[x["name"]].record_witness(now, killers, victim, vpos, x["dist"])
+            for fn in self._sight_listeners:
+                try:
+                    fn(x["name"], {"tick": now, "killers": list(killers), "victim": victim, "pos": tuple(vpos), "dist": x["dist"]})
+                except Exception:
+                    self._warn("sight")
+        return noticed
+
+    def _watch_after_kill(self, states: Dict[str, Any]) -> None:
+        """キルのすぐ後（noticed_ticks）に、犯人から新しく見えたクルーを、犯人の記録に足す"""
+        keep = []
+        for w in self._near_watch:
+            st = states.get(w["killer"])
+            t = int(getattr(st, "tick", 0) or 0) if st is not None else self._last_tick
+            if t - w["tick"] > self.config.noticed_ticks or w["killer"] in self._dead_names \
+                    or int(getattr(st, "phase", 0) or 0) == 1:
+                continue
+            keep.append(w)
+            pos = getattr(st, "own_position", None)
+            if st is None or pos is None or t <= w["tick"]:
+                continue
+            crew = self._alive_crew(w["victim"])
+            for p in getattr(st, "visible_players", None) or []:
+                n, pp = getattr(p, "name", None), getattr(p, "position", None)
+                if n in w["known"] or n not in crew or pp is None or not getattr(p, "in_sight", True):
+                    continue
+                d = distance(pos, tuple(pp))
+                if d > self.config.sight_range:
+                    continue
+                w["known"].add(n)
+                self.history.write_system(t, "kill_sight_after", f"{w['killer']} が {w['victim']} をキルした後、{n} が見えた",
+                                          {"killer": w["killer"], "victim": w["victim"], "crew": n, "after": t - w["tick"],
+                                           "dist": round(d, 1)})
+                if self.config.kill_witness:
+                    self.recorders[w["killer"]].record_kill_near(t, w["victim"], n, t - w["tick"], round(d, 1))
+        self._near_watch = keep
 
     def _record_server(self) -> None:
         """Minecraft サーバーの出力のうち、まだ書いていない行を server_log.jsonl に足す。"""

@@ -41,28 +41,42 @@ def read_rows(path: Path) -> List[dict]:
             r = json.loads(line)
         except ValueError:
             continue
-        if r.get("kind") in ("kill", "kill_shared", "meeting_start"):
+        if r.get("kind") in ("kill", "kill_shared", "kill_near", "kill_witness", "meeting_start"):
             out.append(r)
     return out
 
 
+def body_state(rows: Sequence[dict], t: int, victim: Optional[str], me: str = "") -> str:
+    """tick t に死んだ victim の死体が、そのあと通報されたか"""
+    after = [m for m in rows if m["kind"] == "meeting_start" and int(m.get("tick", 0)) >= t]
+    found = next((m["data"] for m in after if (m.get("data") or {}).get("victim") == victim), None)
+    if found:
+        by = "you" if found.get("reporter") == me else (found.get("reporter") or "someone")
+        return f"body reported by {by} (meeting {found.get('meeting', '?')})"
+    if after:
+        return "a meeting was held since, but this body was not the one reported"
+    return "body not reported yet"
+
+
+def _maybe_seen(rows: Sequence[dict], kill: dict) -> str:
+    """見られたかもしれない相手（記録係が、本人の観測から決めたもの）"""
+    d = kill.get("data") or {}
+    parts = [f"{x['name']} was in your view " + ("at that moment" if not x.get("ago") else
+             f"about {max(1, round(x['ago'] / TICKS_PER_SEC))} s before it") for x in d.get("maybe_seen_by") or []]
+    parts += [f"{(r.get('data') or {}).get('player')} came into your view about "
+              f"{max(1, round((r['data'].get('after') or 0) / TICKS_PER_SEC))} s after it"
+              for r in rows if r["kind"] == "kill_near" and (r.get("data") or {}).get("victim") == d.get("victim")]
+    return "; " + ", ".join(parts) + " (may have seen it)" if parts else ""
+
+
 def kills_text(rows: Sequence[dict], tick: int, me: str = "") -> Optional[str]:
-    meetings = [r for r in rows if r["kind"] == "meeting_start"]
     lines = []
     for r in rows:
         d = r.get("data") or {}
         if r["kind"] not in ("kill", "kill_shared") or not d.get("victim"):
             continue
         t, victim = int(r.get("tick", 0)), d["victim"]
-        after = [m for m in meetings if int(m.get("tick", 0)) >= t]
-        found = next((m["data"] for m in after if (m.get("data") or {}).get("victim") == victim), None)
-        if found:
-            by = "you" if found.get("reporter") == me else (found.get("reporter") or "someone")
-            state = f"body reported by {by} (meeting {found.get('meeting', '?')})"
-        elif after:
-            state = "a meeting was held since, but this body was not the one reported"
-        else:
-            state = "body not reported yet"
+        state = body_state(rows, t, victim, me) + _maybe_seen(rows, r)
         verb = "attacked together with your teammate" if r["kind"] == "kill_shared" else "killed"
         lines.append(f"  You {verb}: {victim}, in {_place(d.get('place') or r.get('place'))}, "
                      f"{max(0, tick - t) // TICKS_PER_SEC} s ago; {state}")

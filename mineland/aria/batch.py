@@ -56,7 +56,7 @@ COLUMNS = [
     "crew_votes", "crew_votes_on_imposter", "crew_votes_skip",
     "tasks_done", "tasks_total", "explore_rooms_med", "quick_return", "js_timeouts", "report_fails",
     "human", "meeting", "brain_connected", "aria_speeches", "aria_votes", "floor_fallbacks", "excluded",
-    "cost_explore", "cost_meeting", "cost_total", "tips_version",
+    "cost_explore", "cost_meeting", "cost_total", "tips_version", "kills_eyewitnessed", "eyewitness_reports",
 ]
 
 
@@ -197,6 +197,10 @@ def game_row(game_dir: Path) -> Dict[str, Any]:
         "final_tick": res.get("final_tick") or max((int(d.get("tick") or 0) for d in truth), default=None),
         "wall_min": round(res["wall_sec"] / 60, 1) if res.get("wall_sec") else None,
         "kills": len(kills), "kills_witnessed": sum(1 for k in kills.values() if k["witnessed"]),
+        # 犯人と被害者の両方を見ていたクルーのいたキル（12/25 からの試合だけ数えられる。記録がなければ空）と、その人の判断が通報だった数
+        "kills_eyewitnessed": sum(1 for d in truth if d.get("kind") == "kill_sight" and (d.get("data") or {}).get("seen_by"))
+                              if "[KillWitness]" in text else None,
+        "eyewitness_reports": text.count("をキルするのを見た → 通報する") if "[KillWitness]" in text else None,
         "meetings": len(meetings), "reports": len(reports),
         "emergencies": sum(1 for m in meetings.values() if m.get("trigger") not in ("report", None)),
         "reports_by_imposter": sum(1 for r in reports if roles.get(r.get("reporter")) == "imposter"),

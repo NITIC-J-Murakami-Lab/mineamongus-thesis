@@ -60,6 +60,7 @@ class AsyncStepper:
         self.thinks = [0] * n_agents      # 考えた（コードが終わっていて run() を呼んだ）回数
         self.held = [0] * n_agents        # 最短の間隔のために考えさせなかった回数
         self.pending: Dict[int, Tuple[Any, bool, Optional[int]]] = {}  # --realtime：裏で run() 中の人 → (future, 考えるか, tick)
+        self.urgent: Callable[[int], bool] = lambda i: False   # 最短の間隔を待たせずに呼ぶ人（キルを目撃した人。kill_witness.py）
         self.dropped = 0                  # --realtime：会議などで捨てた行動の数
 
     def collect(self, obs: Sequence[Any]) -> None:
@@ -81,7 +82,8 @@ class AsyncStepper:
             if not running:
                 tick = _get(obs[i], "tick")
                 last = self._last_new[i]
-                if last is not None and tick is not None and int(tick) - last < self.min_think_ticks:
+                if last is not None and tick is not None and int(tick) - last < self.min_think_ticks \
+                        and not self.urgent(i):
                     self.held[i] += 1
                     continue
             out[i] = not running

@@ -44,6 +44,7 @@ KIND_LABELS = {
     "mission_start": "タスク開始", "mission_done": "タスク完了", "mission_stop": "タスク中断",
     "fake_mission_start": "タスクのふり", "fake_mission_end": "タスクのふり終了",
     "corpse": "死体", "kill": "キル", "kill_shared": "キル（共同）", "kill_late": "キル",
+    "kill_witness": "キルの目撃", "kill_near": "キルの直後",
     "kill_confirmed": "とどめの確定", "kill_confirmed_other": "とどめの確定",
     "self_dead": "死亡", "self_ejected": "追放", "death_notice": "死亡の知らせ",
     "report": "通報", "report_notice": "通報の知らせ", "meeting_start": "会議開始", "meeting_end": "会議終了",

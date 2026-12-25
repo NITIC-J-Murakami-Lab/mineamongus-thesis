@@ -494,6 +494,17 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 条件の ② に入るので、`--condition parity`・`full` で入り、`official`・`fixed` では入らない。外すときは `--official-emergency`（12/23 より前の parity と同じ）。
 起動時に `[Emergency] …` の行が出る。開きに行くと `[Emergency] Olivia が緊急会議を開きに行く（きっかけ：…）` と出て、`modules.jsonl` の emergency の行には `trigger`（scan / trust）が残る。
 
+**キルの目撃（12/25 から。試合だけ）**：キルの直前に、犯人と被害者の**両方が見えていた**（24 ブロック以内）生きているクルーに、誰が殺したかを知らせる（`mineland/aria/kill_witness.py`）。
+
+- クルーの `history.log` に `キルの目撃：Jason が Martin をキルするところを見た（自分から約 6 ブロック先）` と残る。近くにいても見えていなければ残らない。
+- 今の行動を止めて、すぐ通報するかを 1 回聞く（通報しろとは書かない）。断ったら、死体から離れるか 600 tick たつまで公式の聞き直しをしない。そのあとも計画などの状況に `[KILLS YOU SAW]` として見せる。
+- 犯人には、キルの前後 5 秒に**自分から見えていた**クルーだけを「見られたかもしれない」と記録する（後から見えた人は `キルの直後` の行）。`[YOUR KILLS]` にも出る。隠れて見ていた人は知らせない。
+- 本当に誰が見ていたかは `truth.jsonl` の `kill_sight`（`seen_by`＝見たクルー、`killer_noticed`＝犯人から見えていたクルー）。外したときも残る。
+- インポスターの相方が見ていても何も起きない。会議の始まりに重なったキルは、見た時点がはっきりしないので対象にしない。
+
+条件の ② に入る（`parity`・`full`）。外すときは `--no-kill-witness`。起動時に `[KillWitness] …`、見たときに `[KillWitness] James: Jason が Martin をキルするのを見た → 通報する | 理由` と出る。
+集計（`batch.py`）の列は `kills_eyewitnessed`・`eyewitness_reports`。クルーもインポスターも知ることが変わるので、これより前の試合とは混ぜない。
+
 **質疑型の会議（`--floor qa`。12/25 から）**：証言 → 質疑 → 総括 → 投票の順に進む（`brain/qa_floor.py`）。
 
 1. 証言：生存者が同時に書き、できてから 1 人ずつ流す（通報者が最初）。緊急会議は、開いた人が先に理由を話す。
@@ -641,7 +652,7 @@ git pull origin claude/gracious-edison-xauiq1
 コンテナにファイルを入れる（`scripts/deploy.sh` の `FILES` と同じ一覧）。
 
 ```powershell
-foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/kill_memory.py", "mineland/aria/flee_fix.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "mineland/aria/cost.py", "mineland/aria/human_play.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "mineland/aria/recorder/recorder.py", "mineland/aria/recorder/env_wrapper.py", "mineland/aria/recorder/__init__.py", "mineland/aria/trust.py", "mineland/aria/trust_store.py", "brain/try_meeting2.py", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py", "brain/prompt_render.py", "brain/tests/prompts_golden.json", "brain/replay_meeting.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
+foreach ($f in @("mineland/aria/human_view.py", "mineland/aria/report_fix.py", "mineland/aria/kill_witness.py", "mineland/aria/crew_watch.py", "mineland/aria/js_watch.py", "mineland/aria/mission_progress.py", "mineland/aria/conditions.py", "mineland/aria/crew_tasks.py", "mineland/aria/roles.py", "mineland/aria/map_hint.py", "mineland/aria/room_memory.py", "mineland/aria/kill_memory.py", "mineland/aria/flee_fix.py", "mineland/aria/fake_task.py", "mineland/aria/brain_meeting.py", "mineland/aria/meeting_log.py", "mineland/aria/datapack_fixes.py", "mineland/aria/surveillance_fix.py", "mineland/aria/kill_site.py", "mineland/aria/patrol.py", "mineland/aria/hunt.py", "mineland/aria/batch.py", "mineland/aria/shutdown.py", "mineland/aria/evolve.py", "mineland/aria/cost.py", "mineland/aria/human_play.py", "brain/core.py", "brain/meeting_server.py", "mineland/aria/recorder/store.py", "mineland/aria/recorder/imposter_stats.py", "mineland/aria/recorder/README.md", "mineland/sim/mineflayer/observation_utils.js", "mineland/aria/recorder/recorder.py", "mineland/aria/recorder/env_wrapper.py", "mineland/aria/recorder/__init__.py", "mineland/aria/trust.py", "mineland/aria/trust_store.py", "brain/try_meeting2.py", "scripts/amongus_2_imposter_6_crewmates_Aria.py", "scripts/run_batch.py", "brain/prompt_render.py", "brain/tests/prompts_golden.json", "brain/replay_meeting.py")) { docker cp $f "mineamongus2:/root/MineLand/$f" }
 ```
 
 会議のプロンプトのフォルダも入れる。

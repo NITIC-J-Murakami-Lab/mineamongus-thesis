@@ -43,6 +43,7 @@ LLM を使わないエージェントでは、どちらも None でよい。
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -72,6 +73,11 @@ class RecorderConfig:
                                            # （ゴーストの知らせは遅れて、会議の始まりにずれ込むことがある）
     late_kill_window_ticks: int = 1500     # 会議の前のキルの犯人を探すとき、被害者が最後に探索していた時点からさかのぼる時間
     kill_window_ticks: int = 60       # 自分のキルの直後、この時間内に近くに見えた死体は自分のキルのものとみなす
+    kill_witness: bool = False        # キルの目撃を history.log に書く（クルー：誰が誰を殺すのを見たか、犯人：見られたかもしれない）
+    sight_range: float = 24.0         # 目撃とみなす距離（キルの直前の目撃者の確認 human_view の witness_range と同じ）
+    sight_before_ticks: int = 10      # キルの直前のこの時間に、犯人と被害者の両方が見えていたら目撃（観測の間が空いたら最後の観測で見る）
+    sight_gap_ticks: int = 40         # 最後の観測がこれより古ければ、見ていたとはいえない
+    noticed_ticks: int = 100          # 犯人に「見られたかもしれない」と書く、キルの前後の時間（5 秒）
     victim_window_ticks: int = 60     # 死体のそばで、この時間内まで見えていた人を被害者と推定する
     corpse_confirm_obs: int = 2       # 同じ場所にこの回数続けて見えたものだけを死体とみなす（動くものを除く）
     report_hint_ticks: int = 1500     # 通報の知らせ（reported_id）から、これ以内に始まった会議をその通報によるものとみなす
@@ -172,6 +178,8 @@ class ActionRecorder:
         self._last_move_tick: Optional[int] = None  # 自分の部屋が最後に変わった tick
         self._hall_since = 0
         self._my_kill: Optional[tuple] = None       # (tick, 被害者の位置) 自分の最後のキル
+        self._saw_dead: set = set()                  # 目の前で殺されるのを見た人
+        self._saw_kill: List[tuple] = []             # (tick, 被害者の位置) 目の前で見たキル（死体を「見つけた」とは書かない）
         self._visible_now: Dict[str, Any] = {}       # 最後の観測で見えていた人（record_kill で使う）
         self._corpse_cands: List[list] = []         # [pos, 最初に見えた tick, 続けて見えた回数, この観測で見えたか]
 
@@ -436,6 +444,8 @@ class ActionRecorder:
         new_by_room: Dict[str, List[str]] = {}
         for n, p in visible.items():
             pp = _pos(_get(p, "position"))
+            if n in self._saw_dead:      # 目の前で殺された人（しばらく観測に残ることがある）
+                continue
             if pp is None:
                 continue
             r = room_of(pp)
@@ -489,8 +499,10 @@ class ActionRecorder:
     def record_kill(self, tick: int, victim: str, victim_pos: Optional[Pos], evidence: str,
                     dist: Optional[float] = None, candidates: Optional[list] = None,
                     shared_with: Optional[List[str]] = None, kill_tick: Optional[int] = None,
-                    place: Optional[str] = None) -> None:
-        """自分（インポスター）がキルしたと、RecordingEnv が全員の観測から決めたときに呼ばれる。
+                    place: Optional[str] = None, maybe_seen_by: Optional[List[dict]] = None) -> None:
+        """maybe_seen_by：キルの直前に自分から見えていた、生きているクルー [{name, ago（何 tick 前まで）, dist}]。
+
+        自分（インポスター）がキルしたと、RecordingEnv が全員の観測から決めたときに呼ばれる。
 
         キルの判定は1人の観測だけではできない（attack_ready はキルの直後に変わらず、
         2人のインポスターがそろって被害者のそばにいることもある）。そのため、誰かがゴーストになった瞬間に、
@@ -515,13 +527,39 @@ class ActionRecorder:
             kind = "kill"
             text = f"{when}{place} で {victim} をキルした"
         if not late:
-            text += f"。近くに {_names(others)} がいた" if others else "。周りに誰もいなかった"
+            before = [x for x in maybe_seen_by or [] if x["name"] not in others]
+            text += f"。近くに {_names(others)} がいた" if others else ("" if before else "。周りに誰もいなかった")
+            for x in before:
+                text += f"。約 {max(1, round(x['ago'] / 20))} 秒前まで {x['name']} が近くに見えていた"
+            if maybe_seen_by:
+                text += f"。{_names([x['name'] for x in maybe_seen_by])} に見られたかもしれない"
         self._emit(tick, kind, text, victim=victim, place=place, witnesses_seen=others,
                    victim_pos=[round(v, 1) for v in victim_pos] if victim_pos else None,
                    evidence=evidence, dist=dist, candidates=candidates or [], shared_with=shared_with or [],
-                   kill_tick=kill_tick if late else tick)
+                   kill_tick=kill_tick if late else tick, **({"maybe_seen_by": maybe_seen_by} if maybe_seen_by else {}))
         self._my_kill = (tick, victim_pos or self._last_pos)
         self._end_seen(tick, [victim], why="キル")
+
+    def record_kill_near(self, tick: int, victim: str, name: str, after: int, dist: float) -> None:
+        """キルのすぐ後に、まだ見えていなかったクルーが近くに見えた（犯人の記録）"""
+        self._emit(tick, "kill_near", f"{victim} をキルした約 {max(1, round(after / 20))} 秒後、近くに {name} が見えた。"
+                                      f"{name} に見られたかもしれない", player=name, victim=victim, after=after, dist=dist)
+
+    def record_witness(self, tick: int, killers: List[str], victim: str, victim_pos: Pos, dist: float) -> None:
+        """キルを目の前で見た（RecordingEnv が、この人の観測から決めたときに呼ぶ）"""
+        here, place = self._place(), self._label_of(room_of(victim_pos))
+        text = f"{place} で、" if place == here else f"{here} から、{place} で、"
+        text += (f"{killers[0]} が {victim} をキルするところを見た" if len(killers) == 1 else
+                 f"{_names(killers)} が {victim} を襲い、{victim} が死ぬところを見た（どちらがとどめを刺したかは分からない）")
+        text += f"（自分から約 {max(1, round(dist))} ブロック先）"
+        others = sorted(n for n in self._visible_now if n != victim and n not in killers)
+        if others:
+            text += f"。近くに {_names(others)} もいた"
+        self._emit(tick, "kill_witness", text, players=list(killers), victim=victim, place=place, seen_from=here,
+                   nearby=others, pos=[round(v, 1) for v in victim_pos], dist=round(dist, 1))
+        self._saw_kill.append((tick, victim_pos))
+        self._saw_dead.add(victim)
+        self._end_seen(tick, [victim], why="キルの目撃")
 
     def record_note(self, tick: int, kind: str, text: str, **data: Any) -> None:
         """RecordingEnv が後から分かったこと（キルの待ち時間から分かった犯人など）を、本人の記録に書き足す。"""
@@ -562,6 +600,8 @@ class ActionRecorder:
             if self._my_kill and self._my_kill[1] and tick - self._my_kill[0] <= self.cfg.kill_window_ticks + 40 \
                     and distance(cp, self._my_kill[1]) <= self.cfg.kill_radius * 2:
                 continue  # 自分がキルした死体。「見つけた」とは書かない
+            if any(math.hypot(cp[0] - p[0], cp[2] - p[2]) <= self.cfg.kill_radius for _, p in self._saw_kill):
+                continue  # 目の前で見たキルの死体（「キルの目撃」の行に書いてある）
             victim = self._guess_victim(tick, cp, visible)
             others = sorted(n for n in visible if n != victim)
             here = self._place()

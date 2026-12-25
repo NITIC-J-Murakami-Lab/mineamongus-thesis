@@ -15,7 +15,7 @@ from mineland.aria import conditions as cd  # noqa: E402
 def fresh():
     # スクリプトの argparse の既定値
     return NS(official_task_bugs=False, official_report=False, official_sight=False, no_near_corpse=False, official_surveillance=False, official_attack_ready=False,
-              official_fake_task=False, official_fake_list=False, human_view=False, no_glance=False, official_progress=False, no_map_hint=False, no_room_memory=False, no_kill_memory=False, official_flee=False, kill_style="hunt",
+              official_fake_task=False, official_fake_list=False, human_view=False, no_glance=False, official_progress=False, no_map_hint=False, no_room_memory=False, no_kill_memory=False, no_kill_witness=False, official_flee=False, kill_style="hunt",
               no_shadow=False, kill_escape=True, official_kill_flow=False, official_explore=False,
               no_follow_watch=False)
 
@@ -25,7 +25,7 @@ def groups_on(rows):
 
 
 @pytest.mark.parametrize("cond,want", [
-    ("official", (0, 0, 0)), ("fixed", (7, 0, 0)), ("parity", (7, 10, 0)), ("full", (7, 10, 5))])
+    ("official", (0, 0, 0)), ("fixed", (7, 0, 0)), ("parity", (7, 11, 0)), ("full", (7, 11, 5))])
 def test_each_condition_turns_on_its_groups(cond, want):
     a = fresh()
     rows = cd.apply(a, cond, [])

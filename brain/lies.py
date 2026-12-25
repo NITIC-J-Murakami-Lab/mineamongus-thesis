@@ -530,7 +530,7 @@ def truth_saw(g: Game, name: str, target: str, t: int, tol: int = TOL) -> bool:
 
 
 def sightings(events: list, target: str) -> list[dict]:
-    return [ev for ev in events if ev.get("kind") in ("seen", "lost", "move", "start", "kill") and target in _names_in(ev)]
+    return [ev for ev in events if ev.get("kind") in ("seen", "lost", "move", "start", "kill", "kill_witness", "kill_near") and target in _names_in(ev)]
 
 
 def _sighting_places(ev: dict) -> list[tuple]:

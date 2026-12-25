@@ -220,6 +220,9 @@ def parse_arguments():
     parser.add_argument("--no-kill-memory", action="store_true", default=False,
                         help="インポスターに、探索中も自分のしたキル（相手・部屋・何秒前・通報されたか）を見せるのをやめる"
                              "（公式にはない）。mineland/aria/kill_memory.py を参照")
+    parser.add_argument("--no-kill-witness", action="store_true", default=False,
+                        help="キルを目の前で見たクルーに、誰が殺したかを知らせて通報するかを考えさせるのと、犯人の記録に"
+                             "「見られたかもしれない」と書くのをやめる（公式にはない）。mineland/aria/kill_witness.py を参照")
     parser.add_argument("--no-map-hint", action="store_true", default=False,
                         help="探索中にマップの説明（部屋ごとの歩ける点・部屋のつながり・今いる部屋）を見せるのをやめる"
                              "（公式は部屋の名前だけ）。mineland/aria/map_hint.py を参照")
@@ -843,7 +846,8 @@ mland = RecordingEnv(
     RunHistory(history_dir, roles={c["name"]: c["role"] for c in CHARACTERS}),
     names=agents_name[:active_agents],
     agents=agents[:active_agents],
-    config=RecorderConfig(cooldown_ticks=args.kill_cooldown),
+    config=RecorderConfig(cooldown_ticks=args.kill_cooldown,
+                          kill_witness=not args.no_kill_witness and not args.wander),
 )
 mland.record(obs)  # reset() の観測（スタート地点）も記録する
 mland.history.write_system(0, "roles", ("役職のくじ" + (f"（seed {args.role_seed}）" if args.role_seed is not None else "")
@@ -1000,6 +1004,17 @@ if not args.official_flee and not args.wander:
           f"{flee_fix.HOLD_TICKS} tick たつまで、その死体の通報は考えない（最初の 10% の自己通報はそのまま）")
 else:
     print("[FleeFix] キルの後の動きは公式のまま")
+
+# ── キルを目の前で見たクルー（mineland/aria/kill_witness.py） ──
+kill_witness_hub = None
+if not args.no_kill_witness and not args.wander:
+    from mineland.aria import kill_witness
+    kill_witness_hub = kill_witness.install(agents[:active_agents], history_dir, mineland.Action)
+    mland.add_sight_listener(kill_witness_hub.on_sight)
+    print(f"[KillWitness] {', '.join(kill_witness_hub.by_name) or '誰も'}：犯人と被害者の両方が見えていたキルは、誰が殺したかを記録し、"
+          "すぐ通報するかを考えさせる。犯人の記録には、見えていたクルーを「見られたかもしれない」と書く")
+else:
+    print("[KillWitness] キルの目撃は知らせない（公式どおり）")
 
 # ── キルの後：現場から逃げ、しばらく近づかない（mineland/aria/kill_site.py） ──
 if args.kill_escape and not args.wander:
@@ -1407,6 +1422,8 @@ async_stepper = None
 if args.async_steps:
     from mineland.aria.async_steps import AsyncStepper
     async_stepper = AsyncStepper(active_agents, min_think_ticks=args.min_think_ticks, dedupe=dedupe_events)
+    if kill_witness_hub is not None:
+        async_stepper.urgent = lambda i: kill_witness_hub.urgent(agents_name[i])
     async_pool = ThreadPoolExecutor(max_workers=max(1, active_agents))
     print(f"[Async] 行動が終わった人から次を考える（最短の間隔 {args.min_think_ticks} tick、"
           f"{args.max_ticks} tick で打ち切り"
