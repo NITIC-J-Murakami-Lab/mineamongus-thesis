@@ -135,6 +135,7 @@ class GameOptions(BaseModel):
     qa_speakers: int = 0           # 1 サイクルで話せる人数（0 なら生存者の半数。切り捨て、最低 1 人）
     qa_max_per_player: int = 2     # 質疑で 1 人が話せる回数（名指しへの回答とパスは数えない）
     qa_threshold: float = 5.0      # 話したい度がこれ以上の人だけが話す（0〜10）
+    task_sec: float = 60.0         # 1 つのタスクの秒数（試合の --mission-ticks）。タスクの説明のある版（v9 から）だけが使う
     # 信頼度（mineland/aria/trust_store.py）。false なら以前の update_belief（疑い 0.0〜1.0）を使う
     trust: bool = True
     # 人間のプレイヤー（試合側の --human-name）。プレイヤーとして数え、チャットの発言は会議の記録に入れるが、
@@ -523,6 +524,8 @@ def _system_prompt(g: Game, name: str, st: MeetingState, phase: str) -> str:
         dead = [p for p in st.dead if p not in st.ejected]
         ej = {p: core.ROLE_JA.get(r, "役職不明") for p, r in st.ejected.items()}
         rules = core.game_state_text(g.players, g.roles, dead, ej)
+        note = core.task_note(g.opts.task_sec)
+        rules += "\n" + note + "\n" if note else ""
     rules += g.emergency_text(name, st)
     if g.roles[name] == "imposter":
         text = core.imposter_prompt(name, g.teammate(name), g.opts.imposter_style, g.tips_text["imposter"],
@@ -1029,7 +1032,8 @@ def _qa_bids(g: Game, m: Meeting, st: MeetingState, alive: list[str], slots: int
         hist = g.agent_dir(p) / HISTORY_FILE
         system, user = core.bid_messages(p, g.roles[p], lines, sum(1 for w, _ in m.chat if w == p), None, g.teammate(p),
                                          notes, history_md=hist.read_text(encoding="utf-8") if hist.exists() else "",
-                                         situation=g.emergency_text(p, st))
+                                         situation=g.emergency_text(p, st),
+                                         tasks=core.task_note(g.opts.task_sec) if g.opts.rules else "")
         more = ("\n" + qa_floor.text("bid", topics="／".join(qa_floor.TOPICS)),
                 "\n\n" + qa_floor.text("bid_state", cycle=q.cycle, cycles=g.opts.qa_cycles, slots=slots,
                                        targets=", ".join(targets), questions=qa_floor.questions_text(q.questions)))

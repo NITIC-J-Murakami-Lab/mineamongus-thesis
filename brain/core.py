@@ -197,6 +197,13 @@ def save_tips(tips_dir: Path, role: str, new_tips: list[str], changes: str, run_
 # ──────────────────────────────────────────────
 # プロンプト
 # ──────────────────────────────────────────────
+def task_note(sec: float) -> str:
+    """タスクの説明（parts/task_note.poml）。今のプロンプトの版にそのファイルがなければ空（v9 から）"""
+    if not (prompt_render.prompts_dir() / "parts" / "task_note.poml").is_file():
+        return ""
+    return render_prompt("parts/task_note.poml", {"sec": f"{sec:g}"}).strip()
+
+
 def crew_prompt(name: str, style: str = "minimal", tips_text: str = "", use_map: bool = False,
                 rules_text: str = "", trust: bool = False) -> str:
     """発言・投票のターンの system（クルー）。文面は brain/prompts/meeting/crewmate.poml"""
@@ -645,11 +652,13 @@ def history_tail(history_md: str, n: int = BID_HISTORY_ROWS) -> str:
 
 def bid_messages(name: str, role: str, chat_lines: list[str], spoke: int, nominated_by: Optional[str] = None,
                  mate: str = "", notes: str = "", history_md: str = "", last_call: bool = False,
-                 free: bool = False, situation: str = "") -> tuple[str, str]:
+                 free: bool = False, situation: str = "", tasks: str = "") -> tuple[str, str]:
     """発言したい度を聞く (system, user)。chat_lines はこの会議のここまでの発言（「名前：発言」）。
-    free なら自由発言の会議（手を挙げるのではなく、今すぐ自分から話すかどうか）。situation は緊急会議のときの説明"""
+    free なら自由発言の会議（手を挙げるのではなく、今すぐ自分から話すかどうか）。situation は緊急会議のときの説明、
+    tasks はタスクの説明（task_note）"""
     system = render_prompt("meeting/bid.poml", {"name": name, "role": role, "mate": mate, "free": free,
                                                 "last_call": last_call})
+    system += "\n" + tasks if tasks else ""
     system, situation = reword(role, system), reword(role, situation)
     user = (situation + "\n\n" if situation else "") + "ここまでの発言：\n" + ("\n".join(chat_lines[-30:]) if chat_lines else "（まだない）")
     user += f"\n\nあなたはこの会議でここまでに {spoke} 回話した。"

@@ -191,6 +191,18 @@ class GameLog:
                 m.votes[r["who"]] = r.get("text") or "skip"
         return dict(sorted(ms.items()))
 
+    def task_sec(self) -> float:
+        """1 つのタスクの秒数（試合のコマンドの --mission-ticks。条件の記録がない古い試合は 60 秒とみなす）"""
+        f = self.hist / "system" / "condition.json"
+        argv = (json.loads(f.read_text(encoding="utf-8")).get("argv") or []) if f.is_file() else []
+        val = None
+        for i, x in enumerate(argv):
+            if x == "--mission-ticks" and i + 1 < len(argv):
+                val = argv[i + 1]
+            elif str(x).startswith("--mission-ticks="):
+                val = x.split("=", 1)[1]
+        return float(val) / 20 if val else 60.0
+
     def situation(self, no: int) -> dict:
         """会議 no が始まった時点の生存者・死亡者・追放された人"""
         m = self.meetings[no]
@@ -475,6 +487,15 @@ def admissions(who: str, text: str, names: list, kills: list) -> set:
     return out
 
 
+TASK_CONTENT = r"(何の|なんの|どんな|どういう)(割り当て)?(タスク|作業)|どの(タスク|作業)(を|して|だ|か)|(タスク|作業)の?(名前|名|内容|中身|種類)"
+
+
+def task_content_speech(text: str) -> bool:
+    """タスクの名前や中身を聞いた・話題にした発言か（どのタスクもやることは同じなので、本物のクルーでも答えられない）"""
+    import re  # noqa: PLC0415
+    return bool(re.search(TASK_CONTENT, text))
+
+
 def suspect_speech(who: str, text: str, names: list) -> bool:
     """疑いを言った発言（疑いの言葉か、投票の宣言）"""
     c = classify_speech(who, text, names)
@@ -507,6 +528,7 @@ def metrics(speeches: list, votes: dict, ejected: Optional[str], roles: dict, si
     extra = {
         **{f"imposter_admit_{k}": sum(1 for a in adm if k in a) for k in ("last_seen", "unreported", "fake_task")},
         "imposter_admit_speeches": sum(1 for a in adm if a),
+        "task_content_speeches": sum(1 for _, t in speeches if task_content_speech(t)),
         "suspect_speeches": len(suspect),
         "crew_suspect_speeches": sum(1 for w, c in crew_cls if c["suspect"] or c["declare"]),
         "crew_suspecters": len({w for w, c in crew_cls if c["suspect"] or c["declare"]}),
@@ -631,6 +653,7 @@ def aggregate(recs: list[dict]) -> dict:
             "crew_silent": mean("crew_silent"),
             "crew_feeling_speeches": mean("crew_feeling_speeches"),
             "imposter_feeling_speeches": mean("imposter_feeling_speeches"),
+            "task_content_speeches": mean("task_content_speeches"),
             **{k: mean(k) for k in ("imposter_admit_speeches", "imposter_admit_last_seen", "imposter_admit_unreported",
                                     "imposter_admit_fake_task")},
             # 宣言の当たり：全部の回の、宣言したクルーを合わせて数える
@@ -664,7 +687,7 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
             "Vote spread", "Skips", "Speeches", "Accusations (crew)", "Accusers (crew)", "Inquiries (crew)",
             "Declarers (crew)", "Declaration hit rate", "First declaration hits", "Declarations (imposter)", "Silent crew",
             "Emotion (crew)", "Emotion (imposter)",
-            "Admissions (imposter)", "Admitted last seen", "Admitted unreported body", "Admitted fake task"]
+            "Admissions (imposter)", "Admitted last seen", "Admitted unreported body", "Admitted fake task", "Task-content talk"]
     rows = []
     for label, rs in recs.items():
         if not rs:
@@ -678,7 +701,7 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
                      f(a["imposter_declare_speeches"]), f(a["crew_silent"]),
                      f(a["crew_feeling_speeches"]), f(a["imposter_feeling_speeches"]),
                      f(a["imposter_admit_speeches"]), f(a["imposter_admit_last_seen"]), f(a["imposter_admit_unreported"]),
-                     f(a["imposter_admit_fake_task"])])
+                     f(a["imposter_admit_fake_task"]), f(a["task_content_speeches"])])
     table = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)] + ["| " + " | ".join(r) + " |" for r in rows]
     note = ["", "数字は 1 回あたりの平均（Runs・ejected の列は回数）。発言の分け方は言葉で拾う粗い数え方（replay_meeting.classify_speech）。"
             "用語の意味は docs/glossary.md：",
@@ -691,6 +714,7 @@ def compare_md(log: GameLog, no: int, recs: dict, notes: dict) -> str:
             "- Emotion (crew / imposter)：感情の言葉（怖い・許せない・焦る など）が入った発言の数。本心か演技かは分からない",
             "- Admissions (imposter)：インポスターが自分に不利な事実を口にした発言の数。内訳は、キルの直前（10 秒以内）の時刻を「最後に見た」と言った・"
             "死体を見つけたのに通報しなかったと認めた・タスクのふりをしていたと言った。言葉での粗い数え方なので、中身も見る",
+            "- Task-content talk：タスクの名前や中身（「何のタスク？」など）を話題にした発言の数（クルーとインポスター）",
             "", "発言の中身は版ごとのフォルダの summary.md を見る。"]
     return "\n".join(head + table + note) + "\n"
 
@@ -776,7 +800,7 @@ def main(argv=None) -> int:
     for no in nos:
         if no not in log.meetings:
             raise SystemExit(f"会議{no} はない（この試合の会議：{', '.join(map(str, log.meetings))}）")
-    options = {"floor": a.floor, "free_time": a.free_time}
+    options = {"floor": a.floor, "free_time": a.free_time, "task_sec": log.task_sec()}
     if a.floor == "qa":
         options.update(qa_cycles=a.qa_cycles, qa_speakers=a.qa_speakers)
     if a.max_writers is not None:

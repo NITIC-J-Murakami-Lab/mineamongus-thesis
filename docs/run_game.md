@@ -447,13 +447,19 @@ cd /root/MineLand/brain && python replay_meeting.py ../batch/parity_v2/game_003 
 cd /root/MineLand/brain && python replay_meeting.py ../replay_games/g14 --meeting 2 --repeat 5 --floor qa --crew-style tips --tips-version 0 --prompts prompts_try/v6 prompts_try/v7_crew prompts_try/v7_imp prompts_try/v7
 ```
 
-インポスターに「正直に話せ」と命じていた文をなくした v8 を、v7 と比べるとき（`<試合>` は試合のフォルダ。インポスターには tips を渡さない）：
+インポスターに「正直に話せ」と命じていた文をなくした v8 を、v7 と比べるとき（`<試合>` は試合のフォルダ。インポスターには tips を渡さない。死体の通報で始まった会議を選ぶ）：
 
 ```bash
 cd /root/MineLand/brain && python replay_meeting.py <試合> --meeting 3 --repeat 5 --floor qa --crew-style tips --tips-version 0 --prompts prompts_try/v7 prompts_try/v8
 ```
 
-試合で v8 を使うときは、会議サーバーを `BRAIN_PROMPTS_DIR=prompts_try/v8 python meeting_server.py …` で立て、試合のコマンドから `--brain-imposter-style tips` を外す。
+v8 にタスクの説明を足した v9 を、v8 と比べるとき（「何のタスク？」と聞いた会議を選ぶ。12/25 昼の試合なら会議 1）：
+
+```bash
+cd /root/MineLand/brain && python replay_meeting.py <試合> --meeting 1 --repeat 5 --floor qa --crew-style tips --tips-version 0 --prompts prompts_try/v8 prompts_try/v9
+```
+
+試合で v9 を使うときは、会議サーバーを `BRAIN_PROMPTS_DIR=prompts_try/v9 python meeting_server.py …` で立て、試合のコマンドから `--brain-imposter-style tips` を外す。
 
 議論が 120 秒なので、1 回あたり 3〜4 分。3 つの版を 5 回ずつで 1 時間くらい。
 結果のフォルダの一番上の `compare.md` に、版ごとの数字が並ぶ

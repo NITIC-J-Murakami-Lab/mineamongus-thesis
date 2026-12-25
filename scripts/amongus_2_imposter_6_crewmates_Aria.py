@@ -1065,6 +1065,7 @@ if args.meeting == "brain" and not args.wander:
         options={"crew_style": args.brain_crew_style, "imposter_style": args.brain_imposter_style,
                  "tips_dir": os.path.abspath(args.brain_tips_dir) if args.brain_tips_dir else None,
                  "tips_version": args.brain_tips_version,
+                 "task_sec": args.mission_ticks / 20,
                  "floor": args.floor, "floor_max_total": args.floor_max_total,
                  "floor_max_per_player": args.floor_max_per_player, "floor_quiet": args.floor_quiet,
                  "floor_first_round": args.floor_first_round, "floor_last_call": args.floor_last_call,

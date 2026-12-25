@@ -120,3 +120,23 @@ def test_admissions_are_counted():
     assert ad("なぜ通報しなかったの？") == set()
     m = rm.metrics([("Jason", "タスクするふりをしてた。"), ("Olivia", "通報しなかった。")], {}, None, ROLES, {}, {"Jason": []})
     assert m["imposter_admit_speeches"] == 1 and m["imposter_admit_fake_task"] == 1 and m["imposter_admit_unreported"] == 0
+
+
+# ── v9：タスクの説明 ─────────────────────────────────────
+def test_v9_adds_only_the_task_note(tmp_path):
+    for who in ("Olivia", "Jason"):
+        a, b = everything("v9", who, tmp_path / "a"), everything("v8", who, tmp_path / "b")
+        assert [k for k in a if a[k] != b[k]] == ["speak", "vote"]
+        pr.set_prompts_dir(TRY / "v9")
+        note = core.task_note(60)
+        assert note in a["speak"] and note in a["vote"] and "約60秒" in note and not FRAME.search(note)
+        assert "".join(a["speak"].replace(note, "").split()) == "".join(b["speak"].split())     # ほかは 1 文字も変わらない
+        assert note in core.bid_messages(who, ROLES[who], [], 0, tasks=note)[0]
+    pr.set_prompts_dir(TRY / "v8")
+    assert core.task_note(60) == ""
+
+
+def test_task_content_talk_is_counted():
+    f = rm.task_content_speech
+    assert f("カフェテリアで何のタスクをしてた？") and f("タスク名までは覚えてない") and f("どのタスクをしてたの？")
+    assert not f("Storageでタスクしてた") and not f("どのタスクもやることは同じだよ") and not f("タスクは終わった？")
