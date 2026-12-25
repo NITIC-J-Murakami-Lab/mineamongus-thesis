@@ -664,6 +664,9 @@ docker inspect mineamongus2 --format '{{json .Config.Entrypoint}} | {{json .Conf
 
 ## 付録 B：Windows の Docker で回すとき（以前の手順）
 
+> **今は使わない。** 下のファイルの一覧は古く、質疑型などに要るファイルが入っていない。自分の PC で回すときは、
+> README の「自分の PC で動かす場合」のとおり、WSL2 から `scripts/deploy.sh` を使う。
+
 PowerShell で、リポジトリのフォルダから。最新にする。
 
 ```powershell

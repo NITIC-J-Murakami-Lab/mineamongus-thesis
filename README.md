@@ -51,18 +51,165 @@ Minecraft の上で動く Among Us 風のゲーム「MineAmongUs」で LLM エ�
 **このリポジトリだけでは試合は動きません。** 入っているのは、公式実装に足す・置き換えるファイルだけです。
 公式の Docker のコンテナを用意し、そこへ `scripts/deploy.sh` でファイルを入れて使います。
 
-1. [公式の README](https://github.com/JunseoKim0103/Lies-We-Can-See#readme) に沿ってコンテナを用意する
-2. コンテナの中の `scripts/.env` に、使うモデルの API キーを書く
-3. このリポジトリのファイルをコンテナに入れる
+動かす場所は 2 通りあります。**違うのは準備だけ**で、コンテナができたあと（[共通の準備](#共通の準備)から）は同じです。
+
+| | 研究室の VM | 自分の PC |
+|---|---|---|
+| 向いている使い方 | 何試合も続けて回す | 1〜2 試合を試す、動作を確かめる |
+| 作業する場所 | SSH で入った VM の中（Ubuntu） | WSL2 の Ubuntu（Windows）か、Linux のターミナル |
+| 切断・スリープ | tmux の中なら、SSH が切れても続く | PC がスリープすると止まる |
+
+どちらも x86-64（amd64）の環境が要ります。公式のイメージは展開後で約 7.8 GB です。
+
+### 研究室の VM で動かす場合
+
+VM は Ubuntu 24.04 を想定しています。`<ユーザー名>` と `<VM の IP>` は自分のものに替えてください。
+
+1. 自分の PC から VM に入る
 
    ```bash
-   bash scripts/deploy.sh <コンテナ名>
+   ssh <ユーザー名>@<VM の IP>
    ```
 
-4. 会議サーバーを立て、別のターミナルで試合を始める
+2. Docker などを入れる（初回だけ）
 
-コマンドの全文と、続けて回す方法・会議のやり直し方は [docs/run_game.md](docs/run_game.md) にあります。
-会議サーバーには `deepagents`・`langchain`・`fastapi`・`uvicorn`・`poml` などが要ります。
+   ```bash
+   sudo apt update && sudo apt install -y docker.io git tmux zip
+   ```
+
+   ```bash
+   sudo usermod -aG docker $USER
+   ```
+
+   このあと一度 SSH を抜けて入り直すと、`sudo` なしで `docker` が使えます。
+
+3. tmux を開く。以降の作業はこの中で行う（SSH が切れたら、入り直して `tmux attach -t mine` で戻る）
+
+   ```bash
+   tmux new -s mine
+   ```
+
+4. コンテナを作る
+
+   ```bash
+   docker run -dit --name mineamongus2 --restart unless-stopped --shm-size=4g ghcr.io/junseokim0103/mineamongus:paper
+   ```
+
+続きは[共通の準備](#共通の準備)へ。
+
+- VM やその管理画面を、インターネットに直接公開しないでください。学外から使うときは、管理者の許可を得た VPN などを通します。
+
+### 自分の PC で動かす場合
+
+Windows では WSL2 を使います。`scripts/deploy.sh` が bash のスクリプトのためです。Linux の PC なら、Docker と git を入れて 3 から始めます。
+
+1. WSL2 を入れる（管理者の PowerShell で。終わったら PC を再起動する）
+
+   ```powershell
+   wsl --install -d Ubuntu
+   ```
+
+2. [Docker Desktop](https://www.docker.com/products/docker-desktop/) を入れて起動し、Settings → Resources → WSL integration で Ubuntu をオンにする
+
+3. Ubuntu のターミナルを開き、コンテナを作る。以降のコマンドも、PowerShell ではなくここで打つ
+
+   ```bash
+   docker run -dit --name mineamongus2 --shm-size=4g ghcr.io/junseokim0103/mineamongus:paper
+   ```
+
+続きは[共通の準備](#共通の準備)へ。
+
+- 試合中に PC がスリープしないようにしておきます。
+- PC を再起動したあとは、Docker Desktop を起動してから `docker start mineamongus2` でコンテナを動かします。
+- リポジトリは `/mnt/c/...` ではなく、Ubuntu のホーム（`~`）に clone します。Windows 側で clone すると、改行コードが変わって `deploy.sh` が動かないことがあります。
+
+### 共通の準備
+
+初回だけ行います。1・2 は VM（または Ubuntu）のターミナル、3・4 はコンテナの中です。
+
+1. このリポジトリを clone する
+
+   ```bash
+   cd ~ && git clone -b claude/gracious-edison-xauiq1 https://github.com/naYuta2/mineamongus-thesis.git
+   ```
+
+2. ファイルをコンテナに入れる。最後に `個入った` と出れば成功
+
+   ```bash
+   cd ~/mineamongus-thesis && bash scripts/deploy.sh mineamongus2
+   ```
+
+3. コンテナに入り、API キーを書く（`OPENAI_API_KEY=` の右に書いて保存する）
+
+   ```bash
+   docker exec -it mineamongus2 bash
+   ```
+
+   ```bash
+   cd /root/MineLand && cp -n scripts/.env.example scripts/.env
+   ```
+
+   `nano` などのエディタがコンテナになければ、`apt update && apt install -y nano` で入れます。
+
+   ```bash
+   nano scripts/.env
+   ```
+
+4. 会議サーバー用の環境を作る（試合の環境とは分ける）
+
+   ```bash
+   source /root/anaconda3/etc/profile.d/conda.sh && conda create -y -n deepagents python=3.13
+   ```
+
+   ```bash
+   conda activate deepagents && pip install deepagents langchain langchain-openai fastapi uvicorn pydantic poml
+   ```
+
+### 試合を回す
+
+ターミナルを 2 つ使います（VM なら tmux のウィンドウを 2 つ）。どちらも、まずコンテナに入ります。
+
+```bash
+docker exec -it mineamongus2 bash
+```
+
+**ターミナル 1：会議サーバー**（立てたままにする）
+
+```bash
+source /root/anaconda3/etc/profile.d/conda.sh && conda activate deepagents
+```
+
+```bash
+cd /root/MineLand/brain && python meeting_server.py --port 8765 --env-file ../scripts/.env
+```
+
+**ターミナル 2：試合**。`docker exec` で入ると画面と Node.js の設定が引き継がれないので、先に設定します。
+
+```bash
+export DISPLAY=:1 PATH=/root/anaconda3/envs/mineland/bin:/root/.nvm/versions/node/v18.18.2/bin:$PATH
+```
+
+続けて、[docs/run_game.md の ④](docs/run_game.md) にあるコマンドで試合を始めます。終わると `Finished` と表示され、ログは `/root/MineLand/logs/` にできます。
+
+続けて回す方法、ログの取り出し方、会議のやり直し方も [docs/run_game.md](docs/run_game.md) にあります。
+
+### 最新にする
+
+試合を回していないときに行い、終わったら会議サーバーを立て直します。
+
+```bash
+cd ~/mineamongus-thesis && git pull && bash scripts/deploy.sh mineamongus2
+```
+
+### 困ったとき
+
+| 症状 | 見るところ |
+|---|---|
+| `getUniformLocation ... null` | `export DISPLAY=:1` を打ったか |
+| 描画が共有メモリのエラーで止まる | コンテナを `--shm-size=4g` 付きで作ったか |
+| `FileNotFoundError: 'node'` | 上の `export ... PATH=...` を打ったか |
+| 会議サーバーにつながらない | ターミナル 1 のサーバーが動いているか。同じコンテナの中か |
+| ポート 25565 やワールドがぶつかる | 1 つのコンテナで 2 試合を同時に回していないか |
 
 ### 取り扱いの注意
 
